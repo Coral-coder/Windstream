@@ -616,7 +616,7 @@ func (c *Controller) restartStack(ctx context.Context) {
 			c.log.Info("capturing sound through loopback device", "device", dev)
 		} else {
 			cfg.Audio.Enabled = false
-			c.audioNotice = "To stream sound, install the free BlackHole 2ch audio driver, then in Audio MIDI Setup create a Multi-Output Device (your speakers + BlackHole) and choose it as the Mac's output."
+			c.audioNotice = LoopbackNotice
 		}
 	}
 	if mode == "virtual" {
@@ -705,6 +705,10 @@ func listOutputs() []display.Output {
 	outs, _ := display.List()
 	return outs
 }
+
+// LoopbackNotice is what a Mac without a loopback sound device is told: the
+// longest thing the control panel's Sound line has to show.
+const LoopbackNotice = "To stream sound, install the free BlackHole 2ch audio driver, then in Audio MIDI Setup create a Multi-Output Device (your speakers + BlackHole) and choose it as the Mac's output."
 
 // stackStatus is shown on the dashboard.
 type stackStatus struct {

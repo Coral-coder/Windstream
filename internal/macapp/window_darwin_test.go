@@ -198,11 +198,26 @@ func screenPicture(t *testing.T, name string) {
 	keep(t, name, ".jpg", data)
 }
 
-// cramped lists the controls on screen whose words do not fit them.
+// cramped lists the controls on screen whose words do not fit them, and
+// the ones that reach past the edge of the screen or tab they sit in.
 func cramped(u *ui) []string {
 	var out []string
 	for _, c := range u.all {
-		if c.kind == kindBox || !c.visible() {
+		if !c.visible() {
+			continue
+		}
+		pw, ph := u.clientW, u.clientH
+		if c.parent != nil {
+			pw, ph = c.parent.w, c.parent.h
+		}
+		if (c.h > 0 && c.w > 0) && (c.x < 0 || c.y < 0 || c.x+c.w > pw || c.y+c.h > ph) {
+			words := c.text
+			if len(words) > 50 {
+				words = words[:50] + "…"
+			}
+			out = append(out, fmt.Sprintf("%q at %d,%d (%d by %d) reaches outside its %d by %d area", words, c.x, c.y, c.w, c.h, pw, ph))
+		}
+		if c.kind == kindBox {
 			continue
 		}
 		if wide, tall := c.overflow(); wide > 1 || tall > 1 {

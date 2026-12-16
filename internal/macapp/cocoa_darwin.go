@@ -118,6 +118,7 @@ type widget struct {
 	ui         *ui
 	id         int
 	kind       widgetKind
+	parent     *widget // the box it sits in (nil: the window)
 	view       objc.ID // what sits in the parent
 	ctl        objc.ID // what holds the value: the view, or the table or text inside a scroll view
 	x, y, w, h int     // in layout units, inside its parent
@@ -582,15 +583,12 @@ func nsColor(col colorKind) objc.ID {
 	return cls("NSColor").Send(sel(name))
 }
 
-// place adds the control to its parent (the window if nil) at its layout
-// position. AppKit measures from the bottom left; the layout from the top.
-func (u *ui) place(parent *widget, c *widget, id int) *widget {
-	if c.view == 0 {
-		panic("macOS did not make a control")
-	}
-	into, ph := u.content, u.clientH
-	if parent != nil {
-		into, ph = parent.view, parent.h
+// frame is where a control sits in its parent. AppKit measures from the
+// bottom left; the layout from the top.
+func (u *ui) frame(c *widget) nsRect {
+	ph := u.clientH
+	if c.parent != nil {
+		ph = c.parent.h
 	}
 	top, height := px(c.y), px(c.h)
 	if c.natural > 0 && c.natural < height {
@@ -599,7 +597,21 @@ func (u *ui) place(parent *widget, c *widget, id int) *widget {
 		top += math.Floor((height - c.natural) / 2)
 		height = c.natural
 	}
-	c.view.Send(sel("setFrame:"), nsRect{px(c.x), px(ph) - top - height, px(c.w), height})
+	return nsRect{px(c.x), px(ph) - top - height, px(c.w), height}
+}
+
+// place adds the control to its parent (the window if nil) at its layout
+// position.
+func (u *ui) place(parent *widget, c *widget, id int) *widget {
+	if c.view == 0 {
+		panic("macOS did not make a control")
+	}
+	into := u.content
+	if parent != nil {
+		into = parent.view
+	}
+	c.parent = parent
+	c.view.Send(sel("setFrame:"), u.frame(c))
 	into.Send(sel("addSubview:"), c.view)
 	if id == 0 {
 		u.nextID++
@@ -1084,6 +1096,27 @@ func (u *ui) copyText(text string) error {
 		return errors.New("the clipboard did not take the text")
 	}
 	return nil
+}
+
+// need is how tall a label has to be to show all of its words at the
+// width it has, in layout units (0 with no words).
+func (c *widget) need() int {
+	if c.kind != kindLabel || c.text == "" {
+		return 0
+	}
+	size := objc.Send[nsSize](c.view.Send(sel("cell")), sel("cellSizeForBounds:"), nsRect{0, 0, px(c.w), 10000})
+	// One unit to spare: a frame a fraction short drops the whole last line.
+	return int(math.Ceil(size.H/layoutScale)) + 1
+}
+
+// moveTo puts a control at another height down its parent, as tall as
+// given: how a screen makes room for text that turned out long.
+func (c *widget) moveTo(y, h int) {
+	if c.y == y && c.h == h {
+		return
+	}
+	c.y, c.h = y, h
+	c.view.Send(sel("setFrame:"), c.ui.frame(c))
 }
 
 // overflow is how many points a control's words are wider and taller than

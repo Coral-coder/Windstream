@@ -46,7 +46,10 @@ const (
 
 const (
 	panelW = 800
-	panelH = 560
+	panelH = 600
+	// The first-run, sign-in and waiting screens are laid out for this
+	// height and sit in the middle of the window.
+	screenH = 560
 )
 
 const resetHint = "Forgot your password? Open \"Windstream Reset Password\" on this Mac (it comes in the same download as Windstream). It sets a new password, and a new authenticator if you need one."
@@ -94,6 +97,8 @@ type panelUI struct {
 	homeAllowNote                         *widget
 	homeEngine, homeClients               *widget
 	homeEncoder, homeSound                *widget
+	homeThisMac                           *widget
+	homeRows                              []homeRow
 	netRouter, netIP, netAddr, netForward *widget
 	netPublic, netHTTPS, netMedia         *widget
 	netNote                               *widget
@@ -264,7 +269,7 @@ func (p *panelUI) clearSecrets() {
 
 func (p *panelUI) buildWait() {
 	u := p.u
-	p.wait = u.box(nil, 0, 0, panelW, panelH)
+	p.wait = u.box(nil, 0, (panelH-screenH)/2, panelW, screenH)
 	p.waitTitle = u.centered(p.wait, 100, 170, 600, 40, "Windstream", fontTitle, colText)
 	p.waitText = u.aligned(p.wait, idWaitText, 100, 222, 600, 110, "Starting…", fontBody, colMuted, alignCenter)
 	p.waitRetry = u.primary(p.wait, idWaitRetry, 350, 344, 100, 30, "Try again", func() {
@@ -281,7 +286,7 @@ func (p *panelUI) buildWait() {
 func (p *panelUI) buildSetup() {
 	u := p.u
 	const x, w = 200, 400
-	b := u.box(nil, 0, 0, panelW, panelH)
+	b := u.box(nil, 0, (panelH-screenH)/2, panelW, screenH)
 	p.setup1 = b
 	u.label(b, x, 34, w, 40, "Welcome to Windstream", fontTitle, colText)
 	u.label(b, x, 80, w, 54, "Create the account you'll use to sign in from your phone, laptop or TV. While you do this, Windstream is setting up this Mac in the background.", fontBody, colMuted)
@@ -298,7 +303,7 @@ func (p *panelUI) buildSetup() {
 	p.setupError = u.aligned(b, idSetupError, x, 356, w, 36, "", fontBody, colError, alignLeft)
 	u.primary(b, idSetupContinue, x, 400, 120, 32, "Continue", p.setupBegin)
 
-	b = u.box(nil, 0, 0, panelW, panelH)
+	b = u.box(nil, 0, (panelH-screenH)/2, panelW, screenH)
 	p.setup2 = b
 	const x2 = 110
 	u.label(b, x2, 30, 580, 40, "Turn on two-step sign-in", fontTitle, colText)
@@ -351,7 +356,7 @@ func (p *panelUI) setupFinish() {
 func (p *panelUI) buildLogin() {
 	u := p.u
 	const x, w = 200, 400
-	b := u.box(nil, 0, 0, panelW, panelH)
+	b := u.box(nil, 0, (panelH-screenH)/2, panelW, screenH)
 	p.login = b
 	u.label(b, x, 90, w, 40, "Sign in", fontTitle, colText)
 	u.label(b, x, 146, w, 18, "Username", fontBody, colText)
@@ -387,7 +392,7 @@ func (p *panelUI) buildDash() {
 	})
 	p.tabs = u.tabs(d, 150, 42, 500, 28, []string{"Home", "Internet", "Settings", "Accounts", "Updates", "Help"})
 	for range 6 {
-		pg := u.box(d, 8, 74, 784, 480)
+		pg := u.box(d, 8, 74, 784, panelH-80)
 		pg.show(false)
 		p.pages = append(p.pages, pg)
 	}
@@ -440,17 +445,21 @@ func (p *panelUI) buildHome(b *widget) {
 		}
 	})
 	p.homeCopied = u.label(b, 192, 96, 280, 18, "", fontBody, colMuted)
-	p.homeLan = u.label(b, 12, 128, 470, 52, "", fontBody, colMuted)
-	p.homeNotices = u.label(b, 12, 184, 470, 124, "", fontBody, colWarn)
-	u.label(b, 12, 316, 460, 24, "This Mac", fontBig, colText)
-	row := func(y, h int, name string) *widget {
-		u.label(b, 12, y, 130, 18, name, fontBody, colMuted)
-		return u.label(b, 146, y, 336, h, "", fontBody, colText)
+	// From here down each side is stacked by layoutHome: how long these
+	// texts are depends on the Mac and its network.
+	p.homeLan = u.label(b, 12, 128, 470, 18, "", fontBody, colMuted)
+	p.homeNotices = u.label(b, 12, 150, 470, 18, "", fontBody, colWarn)
+	p.homeThisMac = u.label(b, 12, 180, 460, 24, "This Mac", fontBig, colText)
+	row := func(name string) *widget {
+		y := 210 + 22*len(p.homeRows)
+		r := homeRow{u.label(b, 12, y, 130, 18, name, fontBody, colMuted), u.label(b, 146, y, 336, 18, "", fontBody, colText)}
+		p.homeRows = append(p.homeRows, r)
+		return r.value
 	}
-	p.homeEngine = row(346, 34, "Streaming engine")
-	p.homeClients = row(382, 18, "Connected now")
-	p.homeEncoder = row(404, 18, "Encoder")
-	p.homeSound = row(426, 50, "Sound")
+	p.homeEngine = row("Streaming engine")
+	p.homeClients = row("Connected now")
+	p.homeEncoder = row("Encoder")
+	p.homeSound = row("Sound")
 	p.homeQR = u.picture(b, 531, 8, 220, 220)
 	u.label(b, 510, 236, 262, 18, "Set up on this Mac", fontBold, colText)
 	p.homeDeps = u.label(b, 510, 258, 262, 72, "", fontBody, colMuted)
@@ -469,6 +478,46 @@ func (p *panelUI) buildHome(b *widget) {
 	p.homeAllowScreen = allow(334, "Allow Screen Recording…", "perm-screen")
 	p.homeAllowAccess = allow(366, "Allow Accessibility…", "perm-access")
 	p.homeAllowNote = u.label(b, 510, 400, 262, 72, "", fontBody, colMuted)
+}
+
+// homeRow is one line of "This Mac": its name and what the Mac says.
+type homeRow struct{ name, value *widget }
+
+// layoutHome stacks both sides of the Home tab, giving each text the room
+// its words need: a long notice (no loopback driver for sound, a link that
+// fails from outside) moves what is under it down instead of being cut
+// off.
+func (p *panelUI) layoutHome() {
+	y := 128
+	for _, c := range []*widget{p.homeLan, p.homeNotices} {
+		h := c.need()
+		c.moveTo(y, h)
+		if h > 0 {
+			y += h + 8
+		}
+	}
+	p.homeThisMac.moveTo(y+4, 24)
+	y += 34
+	for _, r := range p.homeRows {
+		h := max(r.value.need(), 18)
+		r.name.moveTo(y, 18)
+		r.value.moveTo(y, h)
+		y += h + 4
+	}
+
+	y = 258
+	h := p.homeDeps.need()
+	p.homeDeps.moveTo(y, h)
+	y += h + 6
+	for _, c := range []*widget{p.homeAllowScreen, p.homeAllowAccess} {
+		if c.shown {
+			c.moveTo(y, 28)
+			y += 32
+		}
+	}
+	// Room for an error too: a press of a button writes here between two
+	// answers from the server.
+	p.homeAllowNote.moveTo(y+2, max(p.homeAllowNote.need(), 72))
 }
 
 const allowHint = "Each button opens System Settings in the right place. Turn on Windstream there."
@@ -497,6 +546,7 @@ func (p *panelUI) fillHome(s *window.State) {
 		p.homeAllowNote.setColor(colMuted)
 		p.homeAllowNote.setText(allowHint)
 	}
+	p.layoutHome()
 }
 
 // ---- Internet ----

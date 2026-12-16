@@ -32,6 +32,7 @@ func TestDesignatedRequirementStepAlsoRunsTheWindow(t *testing.T) {
 		run  func(*testing.T)
 	}{
 		{"window", TestWindowSetupMFAAndSignIn},
+		{"longest", TestWindowLongestTexts},
 		{"closing", TestClosingTheWindowQuitsItsProgram},
 		{"program", TestWindowProgram},
 		{"install", TestInstallOpenAndRemove},
