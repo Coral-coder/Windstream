@@ -375,13 +375,24 @@ func TestPanelProcessOverPipe(t *testing.T) {
 		return windows.UTF16ToString(buf[:n])
 	}
 	press := func(id int) { _, _, _ = procSendMessageW.Call(hwnd, wmCommand, uintptr(id), 0) }
+	// Pictures of the real app's own window: unlike the test program it
+	// carries the manifest (visual styles, display scaling) people get.
+	picture := func(name string) {
+		if os.Getenv("WINDSTREAM_TEST_SHOTS") == "" && os.Getenv("CI") == "" {
+			return
+		}
+		time.Sleep(400 * time.Millisecond)
+		saveShot(t, hwnd, name)
+	}
 
 	wait("the first-run screen", func() bool { return showing(idSetupUser) })
+	picture("app-01-create-account")
 	set(idSetupUser, "tester")
 	set(idSetupPass, testPassword)
 	set(idSetupConfirm, testPassword)
 	press(idSetupContinue)
 	wait("the two-step screen with its key", func() bool { return showing(idSetupCode) && len(get(idSetupKey)) >= 32 })
+	picture("app-02-two-step")
 	secret := strings.ReplaceAll(get(idSetupKey), " ", "")
 	code, err := auth.TOTPCode(secret, time.Now())
 	if err != nil {
@@ -390,6 +401,40 @@ func TestPanelProcessOverPipe(t *testing.T) {
 	set(idSetupCode, code)
 	press(idSetupFinish)
 	wait("the control panel after setup", func() bool { return showing(idDashUser) && get(idDashUser) == "Signed in as tester" })
+	picture("app-03-home")
+	if os.Getenv("WINDSTREAM_TEST_SHOTS") != "" || os.Getenv("CI") != "" {
+		// The Settings tab has the most kinds of control; click it the way
+		// a mouse would (best effort: the picture is for looking at).
+		if tab := findClass(hwnd, "SysTabControl32"); tab != 0 {
+			var rc rect
+			_, _, _ = procGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
+			x, y := 130*int(rc.right)/panelW, 12*int(rc.right)/panelW
+			at := uintptr(uint32(y)<<16 | uint32(x)&0xFFFF)
+			const wmKeyDown, wmLButtonDown, wmLButtonUp, vkRight = 0x0100, 0x0201, 0x0202, 0x27
+			_, _, _ = procPostMessageW.Call(tab, wmLButtonDown, 1, at)
+			_, _, _ = procPostMessageW.Call(tab, wmLButtonUp, 0, at)
+			onSettings := func() bool {
+				c := findClass(hwnd, "msctls_trackbar32")
+				if c == 0 {
+					return false
+				}
+				r, _, _ := procIsWindowVisible.Call(c)
+				return r != 0
+			}
+			for i := 0; i < 20 && !onSettings(); i++ {
+				time.Sleep(100 * time.Millisecond)
+			}
+			if !onSettings() {
+				_, _, _ = procPostMessageW.Call(tab, wmKeyDown, vkRight, 0)
+				_, _, _ = procPostMessageW.Call(tab, wmKeyDown, vkRight, 0)
+				for i := 0; i < 20 && !onSettings(); i++ {
+					time.Sleep(100 * time.Millisecond)
+				}
+			}
+			t.Logf("settings tab reached from outside: %v", onSettings())
+			picture("app-04-settings")
+		}
+	}
 	// The account is really there, with two-step sign-in, and its
 	// password works.
 	login := control.BridgeRequest{Method: "POST", Path: "/api/login", Body: `{"username":"tester","password":"` + testPassword + `"}`}
@@ -458,6 +503,22 @@ func findControl(hwnd uintptr, id int) uintptr {
 	var found uintptr
 	cb := syscall.NewCallback(func(child, _ uintptr) uintptr {
 		if got, _, _ := procGetDlgCtrlID.Call(child); int(int32(got)) == id {
+			found = child
+			return 0
+		}
+		return 1
+	})
+	_, _, _ = procEnumChildWindows.Call(hwnd, cb, 0)
+	return found
+}
+
+// findClass is the first control of this window class inside the window.
+func findClass(hwnd uintptr, class string) uintptr {
+	var found uintptr
+	cb := syscall.NewCallback(func(child, _ uintptr) uintptr {
+		buf := make([]uint16, 64)
+		n, _, _ := procGetClassNameW.Call(child, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+		if windows.UTF16ToString(buf[:n]) == class {
 			found = child
 			return 0
 		}
