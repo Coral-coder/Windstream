@@ -55,7 +55,9 @@ func agentPlistPath() string {
 
 func panelURLFile() string { return filepath.Join(DataDir(), "panel-url") }
 
-// panelURL is the dashboard address the server last published.
+// panelURL is the local web address a server up to 1.0.20 (or one run for
+// development) published for its control panel. Current servers have no
+// such address: their control panel is the Windstream window.
 func panelURL() string {
 	if b, err := os.ReadFile(panelURLFile()); err == nil {
 		if u := strings.TrimSpace(string(b)); strings.HasPrefix(u, "http://127.0.0.1:") {
@@ -65,9 +67,17 @@ func panelURL() string {
 	return defaultPanelURL
 }
 
-// runningVersion returns the version of the Windstream answering on the
-// dashboard, or "" if none is.
-func runningVersion(u string) string {
+// runningVersion returns the version of the Windstream server running for
+// this user, or "" if none is: the one answering the window's socket, or
+// else one from before the window (up to 1.0.20) on its local web address.
+func runningVersion() string {
+	if v := socketVersion(DataDir()); v != "" {
+		return v
+	}
+	return legacyVersion(panelURL())
+}
+
+func legacyVersion(u string) string {
 	c := &http.Client{Timeout: 1500 * time.Millisecond}
 	resp, err := c.Get(u + "api/state")
 	if err != nil {
@@ -86,7 +96,8 @@ func runningVersion(u string) string {
 
 func openURL(u string) { _ = exec.Command("/usr/bin/open", u).Start() }
 
-// message shows a dialog (best effort; the app has no window of its own).
+// message shows a dialog (best effort) for what has to be said before, or
+// instead of, the Windstream window.
 func message(text string) {
 	script := fmt.Sprintf(`display dialog %s with title "Windstream" buttons {"OK"} default button "OK" with icon note`, strconv.Quote(text))
 	_ = exec.Command("/usr/bin/osascript", "-e", script).Run()
@@ -110,8 +121,8 @@ func installTarget() string {
 
 func stopAgent() {
 	_ = exec.Command("/bin/launchctl", "bootout", "gui/"+uid()+"/"+Label).Run()
-	// Wait for the old server to let go of its ports.
-	for i := 0; i < 40 && runningVersion(panelURL()) != ""; i++ {
+	// Wait for the old server to stop answering and let go of its ports.
+	for i := 0; i < 40 && runningVersion() != ""; i++ {
 		time.Sleep(250 * time.Millisecond)
 	}
 }
@@ -154,8 +165,24 @@ func copyBundle(src, target string) error {
 	return os.Rename(tmp, target)
 }
 
+// agentBundle is the app the login item runs from (where Windstream is
+// installed), going by the login item itself.
+func agentBundle() string {
+	if b, err := os.ReadFile(agentPlistPath()); err == nil {
+		if exe := plistProgram(string(b)); exe != "" {
+			if bundle, ok := BundlePath(exe); ok {
+				if _, err := os.Stat(exe); err == nil {
+					return bundle
+				}
+			}
+		}
+	}
+	return installTarget()
+}
+
 // Launch is what happens when Windstream.app is opened: install or update
-// it if needed, make sure the server is running, and open the dashboard.
+// it if needed, make sure the server (the login item) is running, and show
+// the Windstream window. Called on the first thread.
 func Launch(run RunFunc) error {
 	exe, err := os.Executable()
 	if err != nil {
@@ -166,43 +193,43 @@ func Launch(run RunFunc) error {
 	}
 	bundle, isBundle := BundlePath(exe)
 	if !isBundle {
+		ReleaseMainThread()
 		return Agent(run) // a bare binary (development): run in the foreground
 	}
 	target := installTarget()
-	running := runningVersion(panelURL())
+	running := runningVersion()
 	installed := bundle == target
 
 	if running != "" && !installed && appver.Newer(running, Version) {
 		message("A newer Windstream (" + running + ") is already installed. Opening it instead of this older copy.")
-		openURL(panelURL())
-		return nil
+		return openWindow(agentBundle())
 	}
-	if installed && running != "" {
-		openURL(panelURL()) // already running: just show the dashboard
-		return nil
-	}
-	if running != "" {
-		stopAgent() // updating: stop the old version first
-	}
-	if !installed {
-		if err := copyBundle(bundle, target); err != nil {
-			message("Windstream could not be installed in " + filepath.Dir(target) + ":\n\n" + err.Error())
+	if !installed || running != Version {
+		if running != "" {
+			stopAgent() // another version is running: stop it first
+		}
+		if !installed {
+			if err := copyBundle(bundle, target); err != nil {
+				message("Windstream could not be installed in " + filepath.Dir(target) + ":\n\n" + err.Error())
+				return err
+			}
+		}
+		if err := startAgent(filepath.Join(target, "Contents", "MacOS", "Windstream")); err != nil {
+			message("Windstream could not start:\n\n" + err.Error())
 			return err
 		}
 	}
-	if err := startAgent(filepath.Join(target, "Contents", "MacOS", "Windstream")); err != nil {
-		message("Windstream could not start:\n\n" + err.Error())
-		return err
-	}
-	for i := 0; i < 120; i++ {
-		if runningVersion(panelURL()) != "" {
-			openURL(panelURL())
-			return nil
+	// The window says "Starting…" until the server answers.
+	if !installed {
+		// This copy was only the installer: the window belongs to the
+		// installed app.
+		if err := openWindow(target); err != nil {
+			message("Windstream is installed, but its window could not open:\n\n" + err.Error())
+			return err
 		}
-		time.Sleep(250 * time.Millisecond)
+		return nil
 	}
-	message("Windstream is starting. Open it again in a moment to see the dashboard.")
-	return nil
+	return Window()
 }
 
 // CheckPermissions prints the current permission state for a running
@@ -220,9 +247,38 @@ type platform struct {
 	mu     sync.Mutex
 	screen bool
 	access bool
+	panel  *panelServer
 }
 
+// HostPanel serves the control panel to the Windstream window over a
+// private socket (panelsock.go): the server opens no local port for it.
+func (p *platform) HostPanel(b *control.PanelBridge) {
+	s := newPanelServer(DataDir(), b)
+	p.mu.Lock()
+	p.panel = s
+	p.mu.Unlock()
+	go s.run()
+}
+
+// closePanel hangs up on the window (which then shows that the server is
+// gone) and removes the socket.
+func (p *platform) closePanel() {
+	p.mu.Lock()
+	s := p.panel
+	p.mu.Unlock()
+	if s != nil {
+		s.close()
+	}
+}
+
+// PanelReady records the local web address of the control panel, which
+// only a server run for development has ("" otherwise: the control panel
+// is the Windstream window).
 func (p *platform) PanelReady(url string) {
+	if url == "" {
+		_ = os.Remove(panelURLFile())
+		return
+	}
 	_ = os.MkdirAll(DataDir(), 0o700)
 	_ = os.WriteFile(panelURLFile(), []byte(url), 0o600)
 }
@@ -307,7 +363,9 @@ func checkPermissions() (screen, access bool, ok bool) {
 	return strings.Contains(s, "screen=true"), strings.Contains(s, "access=true"), true
 }
 
-// Agent runs the streaming server (launched by launchd at login).
+// Agent runs the streaming server (launched by launchd at login). It has
+// no window: its control panel is the Windstream window, another process
+// of this app (window_darwin.go).
 func Agent(run RunFunc) error {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
@@ -370,6 +428,7 @@ func Agent(run RunFunc) error {
 	}()
 
 	err := run(ctx, plat, nil)
+	plat.closePanel()
 	mu.Lock()
 	rd, code := removeData, exitCode
 	mu.Unlock()
@@ -388,6 +447,8 @@ func Agent(run RunFunc) error {
 // uninstall removes the app, its login item and (optionally) its data.
 func uninstall(removeData bool) {
 	_ = os.Remove(agentPlistPath())
+	removeSocket(DataDir())
+	_ = os.Remove(windowLockPath(DataDir()))
 	if exe, err := os.Executable(); err == nil {
 		if bundle, ok := BundlePath(exe); ok {
 			_ = os.RemoveAll(bundle)

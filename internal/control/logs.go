@@ -36,8 +36,9 @@ type SystemInfoer interface {
 	SystemInfo() string
 }
 
-// logFiles are the files a log bundle carries, newest first.
-var logFiles = []string{"windstream.log", "windstream.log.1", "crash.log", "crash.log.1"}
+// logFiles are the files a log bundle carries, newest first (window.log
+// is the Mac window's own; see macapp).
+var logFiles = []string{"windstream.log", "windstream.log.1", "crash.log", "crash.log.1", "window.log", "window.log.1"}
 
 // maxBundledLog caps each file in the bundle (the tail is kept).
 const maxBundledLog = 10 << 20

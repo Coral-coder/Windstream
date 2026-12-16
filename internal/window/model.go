@@ -1,4 +1,8 @@
-package winapp
+// Package window is what the Windstream window shows and how it talks to
+// the server, for both the Windows window (winapp) and the Mac one
+// (macapp). It is worked out from the server's answers and kept free of
+// system calls, so it is tested everywhere.
+package window
 
 import (
 	"encoding/base64"
@@ -6,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 
@@ -14,39 +19,56 @@ import (
 	"github.com/coral-coder/windstream/internal/control"
 )
 
-// What the Windstream window shows, worked out from the server's answers.
-// Kept free of Windows calls so it is tested everywhere.
+// Mac says the window runs on a Mac: the words then say "Mac" where the
+// Windows window says "PC", and lines end the way Mac text fields expect.
+var Mac = runtime.GOOS == "darwin"
 
-// panelState is the server's answer to GET /api/state. Signed out it
+// pc is the word for the computer Windstream runs on.
+func pc() string {
+	if Mac {
+		return "Mac"
+	}
+	return "PC"
+}
+
+// NL separates lines in text the window shows.
+func NL() string {
+	if Mac {
+		return "\n"
+	}
+	return "\r\n"
+}
+
+// State is the server's answer to GET /api/state. Signed out it
 // carries only the first four fields.
-type panelState struct {
+type State struct {
 	Version      string            `json:"version"`
 	SetupNeeded  bool              `json:"setup_needed"`
 	LoggedIn     bool              `json:"logged_in"`
 	Dev          bool              `json:"dev"`
 	User         string            `json:"user"`
-	Users        []panelUser       `json:"users"`
+	Users        []User            `json:"users"`
 	LastCrash    string            `json:"last_crash"`
 	ConfigNotice string            `json:"config_notice"`
-	SignIns      []panelSignIn     `json:"sign_ins"`
-	Deps         []panelDep        `json:"deps"`
-	Update       panelUpdate       `json:"update"`
-	Network      panelNet          `json:"network"`
-	Stream       panelStream       `json:"stream"`
+	SignIns      []SignIn          `json:"sign_ins"`
+	Deps         []Dep             `json:"deps"`
+	Update       Update            `json:"update"`
+	Network      Net               `json:"network"`
+	Stream       Stream            `json:"stream"`
 	HTTPSError   string            `json:"https_error"`
 	Settings     *control.Settings `json:"settings"`
 	SteamFound   bool              `json:"steam_found"`
-	Monitors     []panelMonitor    `json:"monitors"`
+	Monitors     []Monitor         `json:"monitors"`
 	Link         string            `json:"link"`
 	Logs         []string          `json:"logs"`
 }
 
-type panelUser struct {
+type User struct {
 	Name string `json:"name"`
 	TOTP bool   `json:"totp"`
 }
 
-type panelSignIn struct {
+type SignIn struct {
 	Time   time.Time `json:"time"`
 	User   string    `json:"user"`
 	IP     string    `json:"ip"`
@@ -54,15 +76,18 @@ type panelSignIn struct {
 	Count  int       `json:"count"`
 }
 
-type panelDep struct {
+type Dep struct {
+	ID       string  `json:"id"`
 	Name     string  `json:"name"`
 	Purpose  string  `json:"purpose"`
 	State    string  `json:"state"`
 	Progress float64 `json:"progress"`
 	Detail   string  `json:"detail"`
+	// Action "allow" marks a macOS permission the user still has to give.
+	Action string `json:"action"`
 }
 
-type panelUpdate struct {
+type Update struct {
 	Supported  bool   `json:"supported"`
 	Current    string `json:"current"`
 	Latest     string `json:"latest"`
@@ -75,7 +100,7 @@ type panelUpdate struct {
 	Checked    string `json:"checked"`
 }
 
-type panelNet struct {
+type Net struct {
 	UPnP               string   `json:"upnp"`
 	PublicIP           string   `json:"public_ip"`
 	CGNAT              bool     `json:"cgnat"`
@@ -90,7 +115,7 @@ type panelNet struct {
 	SeenFromOutside    bool     `json:"seen_from_outside"`
 }
 
-type panelStream struct {
+type Stream struct {
 	AudioNotice string `json:"audio_notice"`
 	Running     bool   `json:"running"`
 	Mode        string `json:"mode"`
@@ -103,7 +128,7 @@ type panelStream struct {
 	} `json:"stats"`
 }
 
-type panelMonitor struct {
+type Monitor struct {
 	Index   int    `json:"index"`
 	Name    string `json:"name"`
 	Monitor string `json:"monitor"`
@@ -111,20 +136,20 @@ type panelMonitor struct {
 	Primary bool   `json:"primary"`
 }
 
-// newAccount is the server's answer to POST /api/setup/begin.
-type newAccount struct {
+// NewAccount is the server's answer to POST /api/setup/begin.
+type NewAccount struct {
 	Token   string `json:"token"`
 	Secret  string `json:"secret"`
 	OTPAuth string `json:"otpauth"` // what the authenticator app scans
 }
 
-// panelAPI talks to the server: over the window process's pipe in the
+// API talks to the server: over the window process's pipe in the
 // app, straight to a control.PanelBridge in tests.
-type panelAPI func(method, path, body string) (control.BridgeResponse, error)
+type API func(method, path, body string) (control.BridgeResponse, error)
 
 // do sends one request. in (if not nil) is sent as JSON with POST; out (if
 // not nil) receives the JSON answer. The server's own words are the error.
-func (api panelAPI) do(path string, in, out any) error {
+func (api API) Do(path string, in, out any) error {
 	method, body := "GET", ""
 	if in != nil {
 		b, err := json.Marshal(in)
@@ -157,7 +182,7 @@ func (api panelAPI) do(path string, in, out any) error {
 }
 
 // logsZip fetches the troubleshooting bundle.
-func (api panelAPI) logsZip() (name string, data []byte, err error) {
+func (api API) LogsZip() (name string, data []byte, err error) {
 	r, err := api("GET", "/api/logs.zip", "")
 	if err != nil {
 		return "", nil, err
@@ -178,7 +203,7 @@ func (api panelAPI) logsZip() (name string, data []byte, err error) {
 
 // ---- words on the Home tab ----
 
-func (s *panelState) linkText() string {
+func (s *State) LinkText() string {
 	if s.Link == "" {
 		return "Working out your address…"
 	}
@@ -186,12 +211,12 @@ func (s *panelState) linkText() string {
 }
 
 // lanLine says where else the stream can be opened.
-func (s *panelState) lanLine() string {
+func (s *State) LanLine() string {
 	n := s.Network
 	switch {
 	case n.PublicURL != "" && s.Link != n.PublicURL:
 		return "This link works on your home network. Away from home, try " + n.PublicURL +
-			" on your phone with Wi-Fi off: this PC can't test that one from inside your home, but once it's used from outside, Windstream confirms it here."
+			" on your phone with Wi-Fi off: this " + pc() + " can't test that one from inside your home, but once it's used from outside, Windstream confirms it here."
 	case n.LANURL != "" && n.LANURL != s.Link && n.SeenFromOutside:
 		return "Confirmed working from outside your home. On your home Wi-Fi use " + n.LANURL +
 			" (your browser will show a certificate warning for this one)."
@@ -203,24 +228,25 @@ func (s *panelState) lanLine() string {
 }
 
 // netWarning explains why the link may not work from outside, or "".
-func (s *panelState) netWarning() string {
+func (s *State) NetWarning() string {
 	n := s.Network
 	failed := n.PublicCheck == "failed"
 	switch {
 	case n.CGNAT:
-		return "Your internet provider shares your public IP with other customers (CGNAT), so this PC can't be reached directly from outside. It works on your home network; for outside access ask your ISP for a public IP."
+		return "Your internet provider shares your public IP with other customers (CGNAT), so this " + pc() + " can't be reached directly from outside. It works on your home network; for outside access ask your ISP for a public IP."
 	case failed && n.PublicCheckForeign && n.UPnP == "mapped":
-		return "When this PC opens its own internet link (" + n.PublicURL + "), your router answers itself instead (that's the \"no-man zone\" page). Many routers do this for devices at home, so the link may still work from outside: try it on your phone with Wi-Fi off."
+		return "When this " + pc() + " opens its own internet link (" + n.PublicURL + "), your router answers itself instead (that's the \"no-man zone\" page). Many routers do this for devices at home, so the link may still work from outside: try it on your phone with Wi-Fi off."
 	case failed && n.PublicCheckForeign:
-		return "At your internet address (" + n.PublicURL + ") another device answers instead of this PC, usually the router's own page (for example a \"no-man zone\" error). Make sure the port forwards on the Internet tab point to this PC. Windstream re-checks every few minutes."
+		return "At your internet address (" + n.PublicURL + ") another device answers instead of this " + pc() + ", usually the router's own page (for example a \"no-man zone\" error). Make sure the port forwards on the Internet tab point to this " + pc() + ". Windstream re-checks every few minutes."
 	case failed && n.UPnP == "mapped":
-		return "Your router opened the ports, but this PC can't reach its own internet link (" + n.PublicURL + "). Many routers can't loop back to themselves, so it should still work from outside your home: try it on your phone with Wi-Fi off. At home, use " + n.LANURL + "."
+		return "Your router opened the ports, but this " + pc() + " can't reach its own internet link (" + n.PublicURL + "). Many routers can't loop back to themselves, so it should still work from outside your home: try it on your phone with Wi-Fi off. At home, use " + n.LANURL + "."
 	case failed:
-		detail := n.PublicCheckDetail
+		// The server's own words for what went wrong say "this PC".
+		detail := strings.ReplaceAll(n.PublicCheckDetail, "this PC", "this "+pc())
 		if detail == "" {
 			detail = "something else answered"
 		}
-		return "Your internet link (" + n.PublicURL + ") doesn't reach this PC yet: " + detail + ". Until it does, the link only works on your home network. Add the port forwards shown on the Internet tab (Windstream re-checks every few minutes)."
+		return "Your internet link (" + n.PublicURL + ") doesn't reach this " + pc() + " yet: " + detail + ". Until it does, the link only works on your home network. Add the port forwards shown on the Internet tab (Windstream re-checks every few minutes)."
 	case n.UPnP != "" && n.UPnP != "mapped" && n.UPnP != "disabled":
 		return "Automatic router setup failed. Add the port forwards shown on the Internet tab so the link works outside your home."
 	case n.PublicURL == "" && !s.Dev && n.Checked != "":
@@ -231,7 +257,7 @@ func (s *panelState) netWarning() string {
 	return ""
 }
 
-func (s *panelState) crashNote() string {
+func (s *State) CrashNote() string {
 	if s.LastCrash == "" {
 		return ""
 	}
@@ -240,17 +266,17 @@ func (s *panelState) crashNote() string {
 
 // notices is everything on the Home tab that needs attention, one
 // paragraph each.
-func (s *panelState) notices() string {
+func (s *State) Notices() string {
 	var out []string
-	for _, t := range []string{s.netWarning(), s.crashNote(), s.ConfigNotice} {
+	for _, t := range []string{s.NetWarning(), s.CrashNote(), s.ConfigNotice} {
 		if t != "" {
 			out = append(out, t)
 		}
 	}
-	return strings.Join(out, "\r\n\r\n")
+	return strings.Join(out, NL()+NL())
 }
 
-func (s *panelState) engineText() string {
+func (s *State) EngineText() string {
 	st := s.Stream
 	switch {
 	case s.HTTPSError != "":
@@ -269,14 +295,14 @@ func (s *panelState) engineText() string {
 	return "Ready (monitor)"
 }
 
-func (s *panelState) encoderText() string {
+func (s *State) EncoderText() string {
 	if s.Stream.Stats.Encoder != "" {
 		return s.Stream.Stats.Encoder
 	}
 	return "chosen when someone connects"
 }
 
-func (s *panelState) audioText() string {
+func (s *State) AudioText() string {
 	st := s.Stream
 	switch {
 	case s.Settings == nil || !s.Settings.Audio:
@@ -284,15 +310,15 @@ func (s *panelState) audioText() string {
 	case st.AudioNotice != "":
 		return "needs a loopback driver. " + st.AudioNotice
 	case st.Stats.AudioError != "":
-		return "no audio device found on this PC"
+		return "no audio device found on this " + pc()
 	case st.Running && st.Stats.Clients > 0:
 		return "on"
 	}
 	return "on when streaming"
 }
 
-// depsText lists what Windstream set up on this PC, one line each.
-func (s *panelState) depsText() string {
+// DepsText lists what Windstream set up on this computer, one line each.
+func (s *State) DepsText() string {
 	var b strings.Builder
 	for _, d := range s.Deps {
 		var sub string
@@ -301,6 +327,11 @@ func (s *panelState) depsText() string {
 			sub = "ready"
 		case "error":
 			sub = "problem: " + d.Detail
+			if d.Action == "allow" {
+				// A permission the person at the Mac has not given yet;
+				// the window has a button for it.
+				sub = "not allowed yet"
+			}
 		case "pending":
 			sub = "waiting…"
 		case "skipped":
@@ -313,14 +344,14 @@ func (s *panelState) depsText() string {
 				sub = d.Detail
 			}
 		}
-		b.WriteString(d.Name + ": " + strings.TrimSpace(sub) + "\r\n")
+		b.WriteString(d.Name + ": " + strings.TrimSpace(sub) + NL())
 	}
-	return strings.TrimRight(b.String(), "\r\n")
+	return strings.TrimRight(b.String(), NL())
 }
 
 // ---- words on the Internet tab ----
 
-func (n panelNet) upnpText() string {
+func (n Net) UPnPText() string {
 	switch n.UPnP {
 	case "mapped":
 		return "Ports opened automatically"
@@ -334,7 +365,7 @@ func (n panelNet) upnpText() string {
 	return "…"
 }
 
-func (n panelNet) publicIPText() string {
+func (n Net) PublicIPText() string {
 	switch {
 	case n.PublicIP != "":
 		return n.PublicIP
@@ -344,7 +375,7 @@ func (n panelNet) publicIPText() string {
 	return "…"
 }
 
-func (n panelNet) hostnameText() string {
+func (n Net) HostnameText() string {
 	if n.Hostname == "" {
 		return "—"
 	}
@@ -353,7 +384,7 @@ func (n panelNet) hostnameText() string {
 
 // forwardText tells which port forwards the router needs, or "" when the
 // server lists none.
-func (n panelNet) forwardText() string {
+func (n Net) ForwardText() string {
 	if len(n.Forward) == 0 {
 		return ""
 	}
@@ -362,14 +393,14 @@ func (n panelNet) forwardText() string {
 	case "disabled":
 		why = "Automatic router setup is off. To use the link outside your home, add these port forwards in your router:"
 	case "mapped":
-		why = "If the link doesn't work from outside your home, check that your router has these port forwards (and that it is the only router between this PC and the internet):"
+		why = "If the link doesn't work from outside your home, check that your router has these port forwards (and that it is the only router between this " + pc() + " and the internet):"
 	}
-	return why + "\r\n" + strings.Join(n.Forward, "\r\n")
+	return why + NL() + strings.Join(n.Forward, NL())
 }
 
 // ---- accounts and sign-ins ----
 
-func (s *panelState) userLine(u panelUser) string {
+func (s *State) UserLine(u User) string {
 	line := u.Name
 	if u.Name == s.User {
 		line += " (you)"
@@ -384,8 +415,8 @@ var homeIP = regexp.MustCompile(`(?i)^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.
 
 func isHomeIP(ip string) bool { return homeIP.MatchString(ip) }
 
-// signInLine is one entry of "Recent sign-ins".
-func signInLine(e panelSignIn) string {
+// SignInLine is one entry of "Recent sign-ins".
+func SignInLine(e SignIn) string {
 	var what string
 	switch {
 	case e.Result == "ok":
@@ -409,21 +440,21 @@ func signInLine(e panelSignIn) string {
 
 // signInLines is the list as shown: the newest 15, newest first as the
 // server sends them.
-func (s *panelState) signInLines() []string {
+func (s *State) SignInLines() []string {
 	list := s.SignIns
 	if len(list) > 15 {
 		list = list[:15]
 	}
 	out := make([]string, 0, len(list))
 	for _, e := range list {
-		out = append(out, signInLine(e))
+		out = append(out, SignInLine(e))
 	}
 	return out
 }
 
 // ---- updates ----
 
-func (u panelUpdate) line() string {
+func (u Update) Line() string {
 	switch {
 	case u.State == "downloading":
 		return fmt.Sprintf("Downloading Windstream %s… %d%%", u.Latest, u.Progress)
@@ -443,40 +474,46 @@ func (u panelUpdate) line() string {
 	return "Windstream " + u.Current + ". Windstream checks for updates a couple of minutes after it starts."
 }
 
-func (u panelUpdate) busy() bool { return u.State == "downloading" || u.State == "installing" }
+func (u Update) Busy() bool { return u.State == "downloading" || u.State == "installing" }
 
 // ---- settings ----
 
-// choice is one entry of a drop-down list: what is saved and what is shown.
-type choice struct{ value, label string }
+// Choice is one entry of a drop-down list: what is saved and what is shown.
+type Choice struct{ Value, Label string }
 
 var (
-	resolutionChoices = []choice{{"1280x720", "1280x720"}, {"1600x900", "1600x900"}, {"1920x1080", "1920x1080"},
+	ResolutionChoices = []Choice{{"1280x720", "1280x720"}, {"1600x900", "1600x900"}, {"1920x1080", "1920x1080"},
 		{"2560x1440", "2560x1440"}, {"3440x1440", "3440x1440"}, {"3840x2160", "3840x2160"}}
-	fpsChoices     = []choice{{"30", "30 fps"}, {"60", "60 fps"}, {"90", "90 fps"}, {"120", "120 fps"}}
-	encoderChoices = []choice{{"auto", "Automatic (GPU)"}, {"nvenc", "NVIDIA NVENC"}, {"amf", "AMD AMF"},
+	FPSChoices     = []Choice{{"30", "30 fps"}, {"60", "60 fps"}, {"90", "90 fps"}, {"120", "120 fps"}}
+	EncoderChoices = []Choice{{"auto", "Automatic (GPU)"}, {"nvenc", "NVIDIA NVENC"}, {"amf", "AMD AMF"},
 		{"qsv", "Intel Quick Sync"}, {"x264", "Software (CPU)"}}
-	codecChoices = []choice{{"auto", "Automatic (best for the viewer's device)"}, {"av1", "AV1 (most efficient; RTX 40/RX 7000/Arc)"},
+	CodecChoices = []Choice{{"auto", "Automatic (best for the viewer's device)"}, {"av1", "AV1 (most efficient; RTX 40/RX 7000/Arc)"},
 		{"h265", "HEVC / H.265"}, {"h264", "H.264 (most compatible)"}}
-	screenChoices = []choice{{"virtual", "Virtual screen (no monitor needed)"}, {"monitor", "A real monitor"}}
+	ScreenChoices = []Choice{{"virtual", "Virtual screen (no monitor needed)"}, {"monitor", "A real monitor"}}
+
+	// A Mac encodes with Apple's own engine, and has no AV1 encoder.
+	MacEncoderChoices = []Choice{{"auto", "Automatic (Apple media engine)"}, {"videotoolbox", "Apple VideoToolbox"},
+		{"x264", "Software (CPU)"}}
+	MacCodecChoices = []Choice{{"auto", "Automatic (best for the viewer's device)"}, {"h265", "HEVC / H.265"},
+		{"h264", "H.264 (most compatible)"}}
 )
 
-// withChoice adds value to the list when the saved setting is not one of
+// WithChoice adds value to the list when the saved setting is not one of
 // the usual ones (set in the settings file by hand).
-func withChoice(list []choice, value string) []choice {
+func WithChoice(list []Choice, value string) []Choice {
 	if value == "" {
 		return list
 	}
 	for _, c := range list {
-		if c.value == value {
+		if c.Value == value {
 			return list
 		}
 	}
-	return append(append([]choice(nil), list...), choice{value, value})
+	return append(append([]Choice(nil), list...), Choice{value, value})
 }
 
-func monitorChoices(monitors []panelMonitor) []choice {
-	var out []choice
+func MonitorChoices(monitors []Monitor) []Choice {
+	var out []Choice
 	for _, m := range monitors {
 		name := m.Monitor
 		if name == "" {
@@ -486,24 +523,24 @@ func monitorChoices(monitors []panelMonitor) []choice {
 		if m.Primary {
 			label += " · main"
 		}
-		out = append(out, choice{fmt.Sprint(m.Index), label})
+		out = append(out, Choice{fmt.Sprint(m.Index), label})
 	}
 	if len(out) == 0 {
-		out = []choice{{"0", "Primary monitor"}}
+		out = []Choice{{"0", "Primary monitor"}}
 	}
 	return out
 }
 
 // Bitrate slider range; a saved value outside it widens the slider.
 const (
-	bitrateMin = 5
-	bitrateMax = 80
+	BitrateMin = 5
+	BitrateMax = 80
 )
 
 // ---- small helpers ----
 
-// groupSecret splits an authenticator key into groups of four for typing.
-func groupSecret(secret string) string {
+// GroupSecret splits an authenticator key into groups of four for typing.
+func GroupSecret(secret string) string {
 	var b strings.Builder
 	for i, r := range secret {
 		if i > 0 && i%4 == 0 {
@@ -515,7 +552,7 @@ func groupSecret(secret string) string {
 }
 
 // logsCopyText is what "Copy recent activity" puts on the clipboard.
-func (s *panelState) logsCopyText() string {
+func (s *State) LogsCopyText() string {
 	lines := []string{"Windstream " + s.Version}
 	if s.LastCrash != "" {
 		lines = append(lines, "Last crash: "+s.LastCrash)
@@ -524,13 +561,13 @@ func (s *panelState) logsCopyText() string {
 	if len(logs) > 200 {
 		logs = logs[len(logs)-200:]
 	}
-	return strings.Join(append(lines, logs...), "\r\n")
+	return strings.Join(append(lines, logs...), NL())
 }
 
-// qrModules is the QR code for text as a grid of dark (true) and light
+// QRModules is the QR code for text as a grid of dark (true) and light
 // squares, quiet border included. The window draws it itself, so it stays
 // sharp at any screen scale.
-func qrModules(text string) ([][]bool, error) {
+func QRModules(text string) ([][]bool, error) {
 	if text == "" {
 		return nil, errors.New("nothing to encode")
 	}

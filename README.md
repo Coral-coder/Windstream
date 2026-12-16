@@ -84,11 +84,13 @@ below.
   Windstream's own page. Strict CSP and HSTS headers are set.
 - **Encryption.** HTTPS uses TLS 1.2 or newer with AEAD ciphers only. Media
   is encrypted with DTLS-SRTP.
-- **Control panel.** On Windows the control panel is a window of the app
-  itself, not a web page: it opens no port at all and talks to the server
-  over a private pipe. It requires sign-in once an account exists. (On a Mac
-  and in the dev mode it is a page that only listens on `127.0.0.1` and
-  rejects foreign `Host` and `Origin` headers.)
+- **Control panel.** The control panel is a window of the app itself, not a
+  web page, on Windows and on a Mac: it opens no port at all and talks to
+  the server over a private pipe (Windows) or a private socket that only
+  your own user account can open (Mac). It requires sign-in once an account
+  exists. (Only the dev mode serves it as a page, for development: that
+  page listens on `127.0.0.1` alone and rejects foreign `Host` and `Origin`
+  headers.)
 - **Secrets on disk.** Settings, password hashes, TOTP secrets and TLS keys
   live in `C:\ProgramData\Windstream`. Only SYSTEM and Administrators can
   read that folder.
@@ -121,7 +123,7 @@ The app runs on any OS in a mode that changes nothing on the system. It uses
 a test pattern, test audio and the system's ffmpeg:
 
 ```
-make run-dev       # dashboard at http://127.0.0.1:47333, stream at https://localhost:8443
+make run-dev       # dev-only dashboard page at http://127.0.0.1:47333, stream at https://localhost:8443
 make lint test     # vet (Linux + Windows) and race tests, incl. ffmpeg/WebRTC integration
 make exe           # dist/Windstream.exe
 
@@ -134,8 +136,10 @@ make resources     # regenerate the exe icon/manifest and tray icon
 | Package | Purpose |
 |---|---|
 | `cmd/windstream` | Entry points: double-click launcher, `--run` tray app, `--uninstall`, dev CLI |
-| `internal/winapp` | Self-install, logon task, firewall, shortcuts, tray, uninstall |
-| `internal/control` | App core: config, setup, engine lifecycle, local dashboard API |
+| `internal/winapp` | Windows: self-install, logon task, firewall, shortcuts, tray, the Windstream window, uninstall |
+| `internal/macapp` | Mac: self-install, login item, the Windstream window, uninstall |
+| `internal/window` | What the Windstream window says and asks the server, shared by Windows and Mac |
+| `internal/control` | App core: config, setup, engine lifecycle, control panel API |
 | `internal/deps` | Pinned and verified downloads; driver installs |
 | `internal/netx` | UPnP, public IP (UPnP/STUN), sslip.io hostname |
 | `internal/server` | HTTPS, Let's Encrypt (TLS-ALPN-01), login, signaling |
@@ -143,7 +147,7 @@ make resources     # regenerate the exe icon/manifest and tray icon
 | `internal/media` | ffmpeg ddagrab plus GPU encoders over RTP, WASAPI loopback to Opus |
 | `internal/display` | Virtual display control, primary-screen swap, DXGI lookup |
 | `internal/input` | SendInput (scan codes), native ViGEmBus client |
-| `web` | Streaming page and dashboard (embedded in the exe) |
+| `web` | Streaming page, and the dev-mode dashboard page (embedded in the exe) |
 
 ## License
 

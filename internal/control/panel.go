@@ -498,7 +498,7 @@ func (p *panel) handleSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.HTTPSPort == cur.Server.PanelPort {
-		jsonErr(w, http.StatusBadRequest, fmt.Sprintf("Port %d is used by this dashboard; pick another", s.HTTPSPort))
+		jsonErr(w, http.StatusBadRequest, fmt.Sprintf("Port %d is set aside for Windstream's own control panel; pick another", s.HTTPSPort))
 		return
 	}
 	httpsChanged := s.HTTPSPort != cur.ListenPort()
@@ -578,7 +578,7 @@ func (p *panel) handlePorts(w http.ResponseWriter, r *http.Request) {
 	}
 	cur := p.c.Config()
 	if req.HTTPSPort == cur.Server.PanelPort {
-		jsonErr(w, http.StatusBadRequest, fmt.Sprintf("Port %d is used by this dashboard; pick another", req.HTTPSPort))
+		jsonErr(w, http.StatusBadRequest, fmt.Sprintf("Port %d is set aside for Windstream's own control panel; pick another", req.HTTPSPort))
 		return
 	}
 	httpsChanged := req.HTTPSPort != cur.ListenPort()
