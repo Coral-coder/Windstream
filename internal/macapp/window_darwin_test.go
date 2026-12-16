@@ -1060,6 +1060,11 @@ func TestInstallOpenAndRemove(t *testing.T) {
 	time.Sleep(2 * time.Second)
 	screenPicture(t, "mac-install-02-sign-in")
 
+	// The window itself against the installed server. macOS lets no
+	// program type into another program's window without the user's say,
+	// so this is the app's own window code and socket, made in this test.
+	liveWindow(t, dataDir, l)
+
 	// Opening the app again (as from Launchpad) with the window open:
 	// still the one window.
 	if out, err := exec.Command("/usr/bin/open", target).CombinedOutput(); err != nil {
@@ -1125,6 +1130,171 @@ func TestInstallOpenAndRemove(t *testing.T) {
 	}
 	if out, err := exec.Command("/bin/launchctl", "print", "gui/"+uid()+"/"+Label).CombinedOutput(); err == nil {
 		t.Errorf("the login item is still known to macOS after uninstalling:\n%s", tail0(string(out), 12))
+	}
+}
+
+// liveWindow signs in to the installed server through the Windstream
+// window (made in this test), looks at every tab with the running
+// server's own answers, saves a setting and signs out. check is a second,
+// signed-in connection used to see what the server then holds.
+func liveWindow(t *testing.T, dataDir string, check *window.Link) {
+	t.Helper()
+	link := linkTo(dataDir)
+	defer link.Close()
+	var win *panelUI
+	onApp(t, func() {
+		var err error
+		if win, err = newPanelUI(window.API(link.Call)); err != nil {
+			t.Errorf("the window could not be made: %v", err)
+			return
+		}
+		win.u.show()
+	})
+	if win == nil {
+		return
+	}
+	u := win.u
+	defer onApp(t, u.close)
+	screen := func(name string) func() bool { return func() bool { return win.screen == name && !win.busy } }
+	typeIn := func(c *widget, text string) { onApp(t, func() { c.setText(text) }) }
+	read := func(c *widget) (s string) {
+		onApp(t, func() { s = c.value() })
+		return s
+	}
+	shot := func(name string) {
+		var data []byte
+		onApp(t, func() {
+			u.content.Send(sel("display"))
+			data = snapshot(u)
+		})
+		keep(t, name, ".png", data)
+	}
+	fits := func(where string) {
+		t.Helper()
+		var bad []string
+		onApp(t, func() { bad = cramped(u) })
+		for _, b := range bad {
+			t.Errorf("%s: %s", where, b)
+		}
+	}
+	button := func(text string) (found *widget) {
+		onApp(t, func() {
+			for _, c := range u.all {
+				if c.kind == kindButton && c.text == text && c.visible() {
+					found = c
+				}
+			}
+		})
+		if found == nil {
+			t.Errorf("no %s button on screen", text)
+		}
+		return found
+	}
+	selectTab := func(i int) {
+		onApp(t, func() {
+			win.tabs.view.Send(sel("setSelectedSegment:"), i)
+			win.tabs.view.Send(sel("sendAction:to:"), sel("clicked:"), helper)
+		})
+	}
+
+	// The account exists: the window asks for the sign-in, and refuses a
+	// wrong password.
+	if !until(t, "the installed server's sign-in screen", screen("login")) {
+		return
+	}
+	typeIn(win.loginUser, "tester")
+	typeIn(win.loginPass, "not the password")
+	click(t, u.byID[idLoginButton])
+	until(t, "a wrong password being refused", func() bool { return !win.busy && win.loginError.value() != "" })
+	var on string
+	onApp(t, func() { on = win.screen })
+	if on != "login" {
+		t.Errorf("a wrong password led to %q", on)
+	}
+	typeIn(win.loginUser, "tester")
+	typeIn(win.loginPass, testPassword)
+	click(t, u.byID[idLoginButton])
+	if !until(t, "the control panel of the installed server", screen("dash")) {
+		return
+	}
+	if got := read(win.dashUser); got != "Signed in as tester" {
+		t.Errorf("control panel says %q", got)
+	}
+
+	// Every tab, filled with what the running server says. Give the
+	// server a moment to work out its address first (it may not manage on
+	// this network; the picture shows what it says then).
+	eventually(20*time.Second, func() bool { return !strings.Contains(read(win.homeLink), "Working out") })
+	for i, name := range []string{"home", "internet", "settings", "accounts", "updates", "help"} {
+		selectTab(i)
+		var page bool
+		onApp(t, func() { page = win.pages[i].visible() })
+		if !page {
+			t.Errorf("tab %s is not showing", name)
+		}
+		fits("installed server, tab " + name)
+		shot(fmt.Sprintf("mac-live-%02d-%s", 1+i, name))
+	}
+
+	// Settings: pick another frame rate, save, and see that the server
+	// holds it.
+	serverFPS := func() int {
+		st := state(t, check)
+		set, _ := st["settings"].(map[string]any)
+		fps, _ := set["fps"].(float64)
+		return int(fps)
+	}
+	was := serverFPS()
+	want := "60"
+	if was == 60 {
+		want = "30"
+	}
+	selectTab(2)
+	var picked bool
+	onApp(t, func() {
+		for i, v := range win.setFPS.values {
+			if v == want {
+				win.setFPS.view.Send(sel("selectItemAtIndex:"), i)
+				picked = true
+			}
+		}
+		// As a pick from the menu does it: tell the window.
+		win.setFPS.view.Send(sel("sendAction:to:"), sel("clicked:"), helper)
+	})
+	if !picked {
+		t.Errorf("frame rate %s is not offered (server has %d)", want, was)
+	} else if save := button("Save"); save != nil {
+		click(t, save)
+		until(t, "the settings being saved", func() bool { return !win.busy && win.setNote.value() == "Saved" })
+		if now := serverFPS(); strconv.Itoa(now) != want {
+			t.Errorf("after saving %s fps in the window the server holds %d (was %d)", want, now, was)
+		}
+		var chosen string
+		onApp(t, func() { chosen = win.setFPS.choice() })
+		if chosen != want {
+			t.Errorf("after saving, the window shows frame rate %q, want %s", chosen, want)
+		}
+		fits("installed server, settings saved")
+		shot("mac-live-07-settings-saved")
+	}
+
+	// Internet: ask the server to check again.
+	selectTab(1)
+	if again := button("Re-check"); again != nil {
+		click(t, again)
+		until(t, "the check of the internet access", func() bool { return !win.busy })
+		fits("installed server, internet checked again")
+		shot("mac-live-08-internet-checked")
+	}
+
+	// Sign out: back to the sign-in screen, and this window's connection
+	// is signed out at the server.
+	if out := button("Sign out"); out != nil {
+		click(t, out)
+		until(t, "the sign-in screen after signing out", screen("login"))
+	}
+	if r, err := link.Call("GET", "/api/state", ""); err != nil || !strings.Contains(r.Body, `"logged_in":false`) {
+		t.Errorf("after signing out in the window, its connection: %v %.200s", err, r.Body)
 	}
 }
 
