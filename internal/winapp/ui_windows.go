@@ -9,6 +9,8 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/coral-coder/windstream/internal/window"
 )
 
 // A small layer over the standard Windows controls (user32, gdi32,
@@ -839,10 +841,10 @@ func (c *widget) setColor(col uint32) {
 }
 
 // setChoices fills a drop-down list and selects value.
-func (c *widget) setChoices(list []choice, value string) {
+func (c *widget) setChoices(list []window.Choice, value string) {
 	same := len(list) == len(c.values)
 	for i := 0; same && i < len(list); i++ {
-		same = list[i].value == c.values[i]
+		same = list[i].Value == c.values[i]
 	}
 	was := c.ui.filling
 	c.ui.filling = true
@@ -851,8 +853,8 @@ func (c *widget) setChoices(list []choice, value string) {
 		_, _, _ = procSendMessageW.Call(c.hwnd, cbResetContent, 0, 0)
 		c.values = c.values[:0]
 		for _, ch := range list {
-			_, _, _ = procSendMessageW.Call(c.hwnd, cbAddString, 0, uintptr(unsafe.Pointer(utf16(ch.label))))
-			c.values = append(c.values, ch.value)
+			_, _, _ = procSendMessageW.Call(c.hwnd, cbAddString, 0, uintptr(unsafe.Pointer(utf16(ch.Label))))
+			c.values = append(c.values, ch.Value)
 		}
 		c.lines = choiceLabels(list)
 	}
@@ -867,10 +869,10 @@ func (c *widget) setChoices(list []choice, value string) {
 	}
 }
 
-func choiceLabels(list []choice) string {
+func choiceLabels(list []window.Choice) string {
 	s := ""
 	for _, c := range list {
-		s += c.label + "\n"
+		s += c.Label + "\n"
 	}
 	return s
 }
@@ -947,7 +949,7 @@ func (c *widget) setQR(text string) {
 	c.text = text
 	c.qr = nil
 	if text != "" {
-		c.qr, _ = qrModules(text)
+		c.qr, _ = window.QRModules(text)
 	}
 	_, _, _ = procInvalidateRect.Call(c.hwnd, 0, 1)
 }

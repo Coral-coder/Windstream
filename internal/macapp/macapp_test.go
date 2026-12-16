@@ -2,6 +2,8 @@ package macapp
 
 import (
 	"encoding/xml"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -44,7 +46,44 @@ func TestPlistsAreWellFormed(t *testing.T) {
 			t.Errorf("agent plist lacks %q", want)
 		}
 	}
+	// The app is marked as a background one for the login item's sake;
+	// the window's process makes itself a regular app when it starts.
 	if !strings.Contains(InfoPlist("1.2.3"), "<key>LSUIElement</key><true/>") {
-		t.Error("app would show a Dock icon")
+		t.Error("the login item (the streaming server) would show a Dock icon")
+	}
+}
+
+// The window finds out which version is installed, and where, from the
+// files the app itself wrote.
+func TestPlistReaders(t *testing.T) {
+	if got := plistVersion(InfoPlist("1.0.21")); got != "1.0.21" {
+		t.Errorf("version read back as %q", got)
+	}
+	if got := plistVersion(InfoPlist("1.0.21-a&b")); got != "1.0.21-a&b" {
+		t.Errorf("version with a special character read back as %q", got)
+	}
+	if got := plistVersion("<plist></plist>"); got != "" {
+		t.Errorf("no version read as %q", got)
+	}
+	const exe = "/Users/a & b/Applications/Windstream.app/Contents/MacOS/Windstream"
+	if got := plistProgram(AgentPlist(exe, "/l")); got != exe {
+		t.Errorf("program read back as %q", got)
+	}
+	if got := plistProgram("<plist></plist>"); got != "" {
+		t.Errorf("no program read as %q", got)
+	}
+
+	bundle := filepath.Join(t.TempDir(), "Windstream.app")
+	if got := bundleVersion(bundle); got != "" {
+		t.Errorf("a missing app has version %q", got)
+	}
+	if err := os.MkdirAll(filepath.Join(bundle, "Contents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bundle, "Contents", "Info.plist"), []byte(InfoPlist("2.3.4")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := bundleVersion(bundle); got != "2.3.4" {
+		t.Errorf("installed version read as %q", got)
 	}
 }

@@ -3,7 +3,6 @@
 package winapp
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -20,6 +19,7 @@ import (
 
 	"github.com/coral-coder/windstream/internal/control"
 	"github.com/coral-coder/windstream/internal/safe"
+	"github.com/coral-coder/windstream/internal/window"
 )
 
 // The control panel is a native window of its own (ordinary Windows
@@ -111,7 +111,7 @@ type panelWindow struct {
 
 	mu  sync.Mutex
 	cmd *exec.Cmd
-	out *lockedWriter
+	out *window.LockedWriter
 }
 
 func (pw *panelWindow) show() {
@@ -138,12 +138,12 @@ func (pw *panelWindow) show() {
 		return
 	}
 	var stderr strings.Builder
-	cmd.Stderr = &limitedBuilder{b: &stderr, max: 4096}
+	cmd.Stderr = window.NewLimitedBuilder(&stderr, 4096)
 	if err := cmd.Start(); err != nil {
 		pw.log.Error("could not open the Windstream window", "error", err)
 		return
 	}
-	pw.cmd, pw.out = cmd, &lockedWriter{w: stdin}
+	pw.cmd, pw.out = cmd, window.NewLockedWriter(stdin)
 	out := pw.out
 	safe.Go(pw.log, "control window", func() {
 		err := pw.bridge.Serve(stdout, out)
@@ -163,15 +163,15 @@ func (pw *panelWindow) show() {
 func PanelWindow() error {
 	// A window belongs to the thread that made it.
 	runtime.LockOSThread()
-	client := &bridgeClient{w: json.NewEncoder(os.Stdout), pending: map[int]chan control.BridgeResponse{}}
-	win, err := newPanelUI(client.call)
+	client := window.NewClient(os.Stdout)
+	win, err := newPanelUI(client.Call)
 	if err != nil {
 		return fmt.Errorf("the Windstream window could not be created: %w", err)
 	}
 	hwnd := win.u.hwnd
 	setWindowIcon(hwnd)
 	go func() {
-		client.readLoop(os.Stdin, func(cmd string) {
+		client.ReadLoop(os.Stdin, func(cmd string) {
 			if cmd == "focus" {
 				win.u.post(func() { bringToFront(hwnd) })
 			}

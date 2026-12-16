@@ -1,14 +1,20 @@
 // Package macapp is Windstream as a Mac app: Windstream.app installs itself
 // into Applications, runs the streaming server as a login item (a launchd
-// agent that macOS restarts if it ever crashes), and opens the dashboard
-// when double-clicked. It has no menu-bar icon; the dashboard has Quit and
-// Uninstall.
+// agent that macOS restarts if it ever crashes), and shows the Windstream
+// window when opened: an ordinary Mac window with setup, sign-in and the
+// control panel (Uninstall is on its Help tab). The window is a second
+// process of the same app and reaches the server over a private socket;
+// there is no web page, no browser and no local port. It has no menu-bar
+// icon.
 package macapp
 
 import (
 	"fmt"
 	"html"
+	"os"
 	"path"
+	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -78,4 +84,37 @@ func InfoPlist(version string) string {
 </dict>
 </plist>
 `, BundleID, html.EscapeString(version), html.EscapeString(version))
+}
+
+var (
+	plistVersionRE = regexp.MustCompile(`<key>CFBundleShortVersionString</key>\s*<string>([^<]*)</string>`)
+	plistProgramRE = regexp.MustCompile(`<key>ProgramArguments</key>\s*<array>\s*<string>([^<]*)</string>`)
+)
+
+// plistVersion reads the version out of an Info.plist as InfoPlist writes
+// it ("" if there is none).
+func plistVersion(infoPlist string) string {
+	if m := plistVersionRE.FindStringSubmatch(infoPlist); m != nil {
+		return html.UnescapeString(m[1])
+	}
+	return ""
+}
+
+// plistProgram reads the program out of a login item definition as
+// AgentPlist writes it ("" if there is none).
+func plistProgram(agentPlist string) string {
+	if m := plistProgramRE.FindStringSubmatch(agentPlist); m != nil {
+		return html.UnescapeString(m[1])
+	}
+	return ""
+}
+
+// bundleVersion is the version of the app at bundle as it is on disk now
+// ("" if it cannot be read).
+func bundleVersion(bundle string) string {
+	b, err := os.ReadFile(filepath.Join(bundle, "Contents", "Info.plist"))
+	if err != nil {
+		return ""
+	}
+	return plistVersion(string(b))
 }

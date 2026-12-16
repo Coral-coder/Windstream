@@ -81,6 +81,25 @@ func NewOfflineBridge(opts Options) (*PanelBridge, error) {
 // Log is the controller's logger, for the window's own messages.
 func (b *PanelBridge) Log() *slog.Logger { return b.log }
 
+// NewSession is a bridge to the same control panel that holds a sign-in
+// of its own and starts signed out. A platform whose window connects to
+// the server (the Mac app, over its local socket) gives every connection
+// its own, so one connection's sign-in never serves another.
+func (b *PanelBridge) NewSession() *PanelBridge {
+	return &PanelBridge{h: b.h, host: b.host, log: b.log}
+}
+
+// SignOut ends this bridge's sign-in, if it holds one: the session stops
+// working on the server, as with the window's Sign out button.
+func (b *PanelBridge) SignOut() {
+	b.mu.Lock()
+	held := b.cookie != ""
+	b.mu.Unlock()
+	if held {
+		b.Call(BridgeRequest{Method: http.MethodPost, Path: "/api/logout", Body: "{}"})
+	}
+}
+
 var dispositionName = regexp.MustCompile(`filename="?([^";]+)"?`)
 
 // Call runs one API request.

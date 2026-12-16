@@ -11,12 +11,14 @@ import (
 	"strings"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/coral-coder/windstream/internal/window"
 )
 
 // The screens of the Windstream window: first-run setup, sign-in and the
 // control panel, built from ordinary Windows controls (ui_windows.go).
-// What they say comes from panelmodel.go; what they do goes to the server
-// through a panelAPI.
+// What they say comes from the window package (shared with the Mac
+// window); what they do goes to the server through a window.API.
 
 // Controls the tests drive from outside the process are found by these ids.
 const (
@@ -49,10 +51,10 @@ const resetHint = "Forgot your password? Run Windstream-Reset-Password.exe on th
 
 type panelUI struct {
 	u   *ui
-	api panelAPI
+	api window.API
 
 	screen   string // wait, setup1, setup2, login, dash
-	state    panelState
+	state    window.State
 	loading  bool // a state request is under way
 	failures int  // state requests that failed in a row
 	busy     bool // a button's request is under way
@@ -107,7 +109,7 @@ type panelUI struct {
 
 // newPanelUI builds the window (hidden until run) and asks the server for
 // its state.
-func newPanelUI(api panelAPI) (*panelUI, error) {
+func newPanelUI(api window.API) (*panelUI, error) {
 	u, err := newUI("Windstream", panelW, panelH)
 	if err != nil {
 		return nil, err
@@ -188,14 +190,14 @@ func (p *panelUI) refresh() {
 		return
 	}
 	p.loading = true
-	var st panelState
-	p.start(func() error { return p.api.do("/api/state", nil, &st) }, func(err error) {
+	var st window.State
+	p.start(func() error { return p.api.Do("/api/state", nil, &st) }, func(err error) {
 		p.loading = false
 		p.apply(st, err)
 	})
 }
 
-func (p *panelUI) apply(st panelState, err error) {
+func (p *panelUI) apply(st window.State, err error) {
 	if p.leaving {
 		return
 	}
@@ -305,13 +307,13 @@ func (p *panelUI) setupBegin() {
 		p.setupError.setText("Passwords don't match")
 		return
 	}
-	var acc newAccount
+	var acc window.NewAccount
 	p.submit(p.setupError, func() error {
-		return p.api.do("/api/setup/begin", map[string]string{"username": name, "password": pass}, &acc)
+		return p.api.Do("/api/setup/begin", map[string]string{"username": name, "password": pass}, &acc)
 	}, func() {
 		p.setupToken = acc.Token
 		p.setupQR.setQR(acc.OTPAuth)
-		p.setupKey.setText(groupSecret(acc.Secret))
+		p.setupKey.setText(window.GroupSecret(acc.Secret))
 		p.setupCode.setText("")
 		p.setupCodeError.setText("")
 		p.showScreen("setup2")
@@ -321,7 +323,7 @@ func (p *panelUI) setupBegin() {
 func (p *panelUI) setupFinish() {
 	token, code := p.setupToken, strings.TrimSpace(p.setupCode.value())
 	p.submit(p.setupCodeError, func() error {
-		return p.api.do("/api/setup/finish", map[string]string{"token": token, "code": code}, nil)
+		return p.api.Do("/api/setup/finish", map[string]string{"token": token, "code": code}, nil)
 	}, p.refresh)
 }
 
@@ -346,7 +348,7 @@ func (p *panelUI) buildLogin() {
 func (p *panelUI) signIn() {
 	name, pass := p.loginUser.value(), p.loginPass.value()
 	p.submit(p.loginError, func() error {
-		return p.api.do("/api/login", map[string]string{"username": name, "password": pass}, nil)
+		return p.api.Do("/api/login", map[string]string{"username": name, "password": pass}, nil)
 	}, func() {
 		p.loginUser.setText("")
 		p.loginPass.setText("")
@@ -364,7 +366,7 @@ func (p *panelUI) buildDash() {
 	p.dashUser = u.create(d, kindLabel, "STATIC", "", wsVisible|ssNoPrefix|0x0002 /* SS_RIGHT */, 0, idDashUser, 380, 15, 310, 18, fontBody)
 	p.dashUser.color = colMuted
 	u.button(d, idDashSignOut, 700, 9, 84, 26, "Sign out", func() {
-		p.submit(nil, func() error { return p.api.do("/api/logout", struct{}{}, nil) }, p.refresh)
+		p.submit(nil, func() error { return p.api.Do("/api/logout", struct{}{}, nil) }, p.refresh)
 	})
 	p.tabs = u.tabs(d, 8, 44, 784, 26, []string{"Home", "Internet", "Settings", "Accounts", "Updates", "Help"})
 	for range 6 {
@@ -437,16 +439,16 @@ func (p *panelUI) buildHome(b *widget) {
 	p.homeDeps = u.label(b, 510, 298, 262, 178, "", fontBody, colMuted)
 }
 
-func (p *panelUI) fillHome(s *panelState) {
-	p.homeLink.setText(s.linkText())
+func (p *panelUI) fillHome(s *window.State) {
+	p.homeLink.setText(s.LinkText())
 	p.homeQR.setQR(s.Link)
-	p.homeLan.setText(s.lanLine())
-	p.homeNotices.setText(s.notices())
-	p.homeEngine.setText(s.engineText())
+	p.homeLan.setText(s.LanLine())
+	p.homeNotices.setText(s.Notices())
+	p.homeEngine.setText(s.EngineText())
 	p.homeClients.setText(strconv.Itoa(s.Stream.Stats.Clients))
-	p.homeEncoder.setText(s.encoderText())
-	p.homeSound.setText(s.audioText())
-	p.homeDeps.setText(s.depsText())
+	p.homeEncoder.setText(s.EncoderText())
+	p.homeSound.setText(s.AudioText())
+	p.homeDeps.setText(s.DepsText())
 }
 
 // ---- Internet ----
@@ -475,7 +477,7 @@ func (p *panelUI) buildInternet(b *widget) {
 	u.label(b, 12, 278, 756, 36, "Pick a public port your router doesn't use itself (many routers keep 8443 for their own settings page). 443 gives a link without a port number.", fontBody, colMuted)
 	u.button(b, 0, 12, 324, 110, 30, "Save ports", p.savePorts)
 	u.button(b, 0, 130, 324, 100, 30, "Re-check", func() {
-		p.submit(p.netNote, func() error { return p.api.do("/api/network/refresh", struct{}{}, nil) }, func() {
+		p.submit(p.netNote, func() error { return p.api.Do("/api/network/refresh", struct{}{}, nil) }, func() {
 			p.note(p.netNote, "Checking again…")
 		})
 	})
@@ -488,12 +490,12 @@ func (p *panelUI) note(l *widget, text string) {
 	l.setText(text)
 }
 
-func (p *panelUI) fillInternet(s *panelState) {
+func (p *panelUI) fillInternet(s *window.State) {
 	n := s.Network
-	p.netRouter.setText(n.upnpText())
-	p.netIP.setText(n.publicIPText())
-	p.netAddr.setText(n.hostnameText())
-	p.netForward.setText(n.forwardText())
+	p.netRouter.setText(n.UPnPText())
+	p.netIP.setText(n.PublicIPText())
+	p.netAddr.setText(n.HostnameText())
+	p.netForward.setText(n.ForwardText())
 	if s.Settings == nil || p.portsDirty || p.netPublic.hasFocus() || p.netHTTPS.hasFocus() || p.netMedia.hasFocus() {
 		return
 	}
@@ -512,7 +514,7 @@ func (p *panelUI) savePorts() {
 		return
 	}
 	p.submit(p.netNote, func() error {
-		return p.api.do("/api/ports", map[string]int{"public_port": pub, "https_port": https, "media_port": media}, nil)
+		return p.api.Do("/api/ports", map[string]int{"public_port": pub, "https_port": https, "media_port": media}, nil)
 	}, func() {
 		p.portsDirty = false
 		p.note(p.netNote, "Saved")
@@ -544,7 +546,7 @@ func (p *panelUI) buildSettings(b *widget) {
 	p.setRes = combo(l, 8, 200, "Resolution")
 	p.setFPS = combo(l+214, 8, 146, "Frame rate")
 	p.setBitrateLabel = u.label(b, l, 66, lw, 18, "Quality (bitrate)", fontBody, 0)
-	p.setBitrate = u.slider(b, l-6, 86, lw+12, 30, bitrateMin, bitrateMax)
+	p.setBitrate = u.slider(b, l-6, 86, lw+12, 30, window.BitrateMin, window.BitrateMax)
 	p.setBitrate.onChange = dirty
 	p.setEncoder = combo(l, 124, lw, "Encoder")
 	p.setCodec = combo(l, 182, lw, "Video codec")
@@ -579,35 +581,35 @@ func (p *panelUI) syncSettings() {
 	p.setMonitor.show(real)
 }
 
-var peopleChoices = func() []choice {
-	var out []choice
+var peopleChoices = func() []window.Choice {
+	var out []window.Choice
 	for i := 1; i <= 8; i++ {
-		out = append(out, choice{strconv.Itoa(i), strconv.Itoa(i)})
+		out = append(out, window.Choice{Value: strconv.Itoa(i), Label: strconv.Itoa(i)})
 	}
 	return out
 }()
 
-func (p *panelUI) fillSettings(s *panelState) {
+func (p *panelUI) fillSettings(s *window.State) {
 	p.setSteam.show(s.SteamFound)
 	if s.Settings == nil || p.settingsDirty {
 		return
 	}
 	v := s.Settings
-	p.setRes.setChoices(withChoice(resolutionChoices, v.Resolution), v.Resolution)
-	p.setFPS.setChoices(withChoice(fpsChoices, strconv.Itoa(v.FPS)), strconv.Itoa(v.FPS))
-	p.setBitrate.setPos(v.BitrateMbps, bitrateMin, bitrateMax)
-	p.setEncoder.setChoices(withChoice(encoderChoices, v.Encoder), v.Encoder)
+	p.setRes.setChoices(window.WithChoice(window.ResolutionChoices, v.Resolution), v.Resolution)
+	p.setFPS.setChoices(window.WithChoice(window.FPSChoices, strconv.Itoa(v.FPS)), strconv.Itoa(v.FPS))
+	p.setBitrate.setPos(v.BitrateMbps, window.BitrateMin, window.BitrateMax)
+	p.setEncoder.setChoices(window.WithChoice(window.EncoderChoices, v.Encoder), v.Encoder)
 	codec := v.Codec
 	if codec == "" {
 		codec = "auto"
 	}
-	p.setCodec.setChoices(withChoice(codecChoices, codec), codec)
+	p.setCodec.setChoices(window.WithChoice(window.CodecChoices, codec), codec)
 	screen := "virtual"
 	if v.DisplayMode == "monitor" {
 		screen = "monitor"
 	}
-	p.setScreen.setChoices(screenChoices, screen)
-	p.setMonitor.setChoices(withChoice(monitorChoices(s.Monitors), v.Monitor), v.Monitor)
+	p.setScreen.setChoices(window.ScreenChoices, screen)
+	p.setMonitor.setChoices(window.WithChoice(window.MonitorChoices(s.Monitors), v.Monitor), v.Monitor)
 	p.setPrimary.setChecked(v.MakePrimary)
 	p.setSound.setChecked(v.Audio)
 	p.setPads.setChecked(v.Gamepads)
@@ -615,7 +617,7 @@ func (p *panelUI) fillSettings(s *panelState) {
 	p.setSteam.setChecked(v.LaunchSteam)
 	p.setUPnP.setChecked(v.UPnP)
 	p.setDomain.setText(v.CustomDomain)
-	p.setPeople.setChoices(withChoice(peopleChoices, strconv.Itoa(v.MaxClients)), strconv.Itoa(v.MaxClients))
+	p.setPeople.setChoices(window.WithChoice(peopleChoices, strconv.Itoa(v.MaxClients)), strconv.Itoa(v.MaxClients))
 	p.syncSettings()
 }
 
@@ -642,7 +644,7 @@ func (p *panelUI) saveSettings() {
 		"keyboard_mouse": p.setKeys.checked(), "launch_steam": p.setSteam.checked() && p.state.SteamFound,
 		"upnp": p.setUPnP.checked(), "custom_domain": strings.TrimSpace(p.setDomain.value()), "max_clients": people,
 	}
-	p.submit(p.setNote, func() error { return p.api.do("/api/settings", s, nil) }, func() {
+	p.submit(p.setNote, func() error { return p.api.Do("/api/settings", s, nil) }, func() {
 		p.settingsDirty = false
 		p.note(p.setNote, "Saved")
 		p.refresh()
@@ -665,7 +667,7 @@ func (p *panelUI) buildAccounts(b *widget) {
 			return
 		}
 		p.submit(p.accNote, func() error {
-			return p.api.do("/api/users/signout", map[string]string{"name": name}, nil)
+			return p.api.Do("/api/users/signout", map[string]string{"name": name}, nil)
 		}, func() { p.note(p.accNote, "Signed out everywhere "+name+" was streaming.") })
 	})
 	p.accDelete = u.button(m, 0, 150, 150, 80, 28, "Delete", func() {
@@ -674,7 +676,7 @@ func (p *panelUI) buildAccounts(b *widget) {
 			return
 		}
 		p.submit(p.accNote, func() error {
-			return p.api.do("/api/users/delete", map[string]string{"name": name}, nil)
+			return p.api.Do("/api/users/delete", map[string]string{"name": name}, nil)
 		}, func() {
 			p.note(p.accNote, "Deleted "+name+".")
 			p.refresh()
@@ -727,14 +729,14 @@ func (p *panelUI) syncAccounts() {
 	p.accDelete.enable(one && len(p.state.Users) > 1)
 }
 
-func (p *panelUI) fillAccounts(s *panelState) {
+func (p *panelUI) fillAccounts(s *window.State) {
 	lines := make([]string, 0, len(s.Users))
 	for _, usr := range s.Users {
-		lines = append(lines, s.userLine(usr))
+		lines = append(lines, s.UserLine(usr))
 	}
 	p.accList.setLines(lines)
 	p.syncAccounts()
-	in := s.signInLines()
+	in := s.SignInLines()
 	p.signIns.setLines(in)
 	p.signIns.show(len(in) > 0)
 	p.signInsNone.show(len(in) == 0)
@@ -742,13 +744,13 @@ func (p *panelUI) fillAccounts(s *panelState) {
 
 func (p *panelUI) addBegin() {
 	name, pass := strings.TrimSpace(p.addUser.value()), p.addPass.value()
-	var acc newAccount
+	var acc window.NewAccount
 	p.submit(p.addError, func() error {
-		return p.api.do("/api/setup/begin", map[string]string{"username": name, "password": pass}, &acc)
+		return p.api.Do("/api/setup/begin", map[string]string{"username": name, "password": pass}, &acc)
 	}, func() {
 		p.addToken, p.addName = acc.Token, name
 		p.addQR.setQR(acc.OTPAuth)
-		p.addKey.setText(groupSecret(acc.Secret))
+		p.addKey.setText(window.GroupSecret(acc.Secret))
 		p.addCode.setText("")
 		p.addCodeError.setText("")
 		p.accMain.show(false)
@@ -760,7 +762,7 @@ func (p *panelUI) addBegin() {
 func (p *panelUI) addFinish() {
 	token, code := p.addToken, strings.TrimSpace(p.addCode.value())
 	p.submit(p.addCodeError, func() error {
-		return p.api.do("/api/setup/finish", map[string]string{"token": token, "code": code}, nil)
+		return p.api.Do("/api/setup/finish", map[string]string{"token": token, "code": code}, nil)
 	}, func() {
 		p.addDone("Added " + p.addName + ".")
 		p.refresh()
@@ -790,7 +792,7 @@ func (p *panelUI) buildUpdates(b *widget) {
 	p.updError = u.label(b, 12, 98, 756, 36, "", fontBody, colError)
 	post := func(path string, body any) func() {
 		return func() {
-			p.submit(p.updError, func() error { return p.api.do(path, body, nil) }, p.refresh)
+			p.submit(p.updError, func() error { return p.api.Do(path, body, nil) }, p.refresh)
 		}
 	}
 	p.updNow = u.button(b, 0, 12, 142, 110, 30, "Update now", post("/api/update/install", struct{}{}))
@@ -798,11 +800,11 @@ func (p *panelUI) buildUpdates(b *widget) {
 	p.updAuto = u.check(b, 12, 190, 700, 22, "Install updates automatically (when nobody has played for 5 minutes)")
 	p.updAuto.onChange = func() {
 		on := p.updAuto.checked()
-		p.submit(p.updError, func() error { return p.api.do("/api/update/auto", map[string]bool{"on": on}, nil) }, p.refresh)
+		p.submit(p.updError, func() error { return p.api.Do("/api/update/auto", map[string]bool{"on": on}, nil) }, p.refresh)
 	}
 }
 
-func (p *panelUI) fillUpdates(s *panelState) {
+func (p *panelUI) fillUpdates(s *window.State) {
 	up := s.Update
 	if !up.Supported {
 		p.updLine.setText("Windstream " + s.Version + ". This copy does not update itself.")
@@ -811,15 +813,15 @@ func (p *panelUI) fillUpdates(s *panelState) {
 		}
 		return
 	}
-	p.updLine.setText(up.line())
+	p.updLine.setText(up.Line())
 	if !p.busy {
 		p.updError.setColor(colError)
 		p.updError.setText(up.Error)
 	}
 	p.updError.show(true)
-	p.updNow.show(up.Available && !up.busy())
+	p.updNow.show(up.Available && !up.Busy())
 	p.updCheck.show(true)
-	p.updCheck.enable(!up.busy() && up.State != "checking")
+	p.updCheck.enable(!up.Busy() && up.State != "checking")
 	p.updAuto.show(up.Unattended)
 	if !p.busy {
 		p.updAuto.setChecked(up.Auto)
@@ -834,12 +836,12 @@ func (p *panelUI) buildHelp(b *widget) {
 	u.label(b, 12, 36, 756, 36, "Something not working? Save the logs and send the file along with a description of what happened. Passwords and authenticator secrets are never included.", fontBody, colMuted)
 	u.button(b, 0, 12, 78, 100, 28, "Save logs", p.saveLogs)
 	u.button(b, 0, 120, 78, 130, 28, "Open logs folder", func() {
-		p.submit(p.helpNote, func() error { return p.api.do("/api/logs/open", struct{}{}, nil) }, func() {
+		p.submit(p.helpNote, func() error { return p.api.Do("/api/logs/open", struct{}{}, nil) }, func() {
 			p.note(p.helpNote, "Opened in File Explorer")
 		})
 	})
 	u.button(b, 0, 258, 78, 150, 28, "Copy recent activity", func() {
-		if err := u.copyText(p.state.logsCopyText()); err != nil {
+		if err := u.copyText(p.state.LogsCopyText()); err != nil {
 			p.helpNote.setColor(colError)
 			p.helpNote.setText("Copy failed; use Save logs instead.")
 			return
@@ -857,7 +859,7 @@ func (p *panelUI) buildHelp(b *widget) {
 	p.helpVersion.color = colMuted
 }
 
-func (p *panelUI) fillHelp(s *panelState) {
+func (p *panelUI) fillHelp(s *window.State) {
 	p.helpLog.setLog(strings.Join(s.Logs, "\r\n"))
 	p.helpVersion.setText("Windstream " + s.Version)
 }
@@ -865,7 +867,7 @@ func (p *panelUI) fillHelp(s *panelState) {
 func (p *panelUI) saveLogs() {
 	var saved string
 	p.submit(p.helpNote, func() error {
-		name, data, err := p.api.logsZip()
+		name, data, err := p.api.LogsZip()
 		if err != nil {
 			return err
 		}
@@ -914,7 +916,7 @@ func (p *panelUI) uninstall() {
 	}
 	removeData := p.helpRemoveData.checked()
 	p.submit(p.helpNote, func() error {
-		return p.api.do("/api/uninstall", map[string]bool{"remove_data": removeData}, nil)
+		return p.api.Do("/api/uninstall", map[string]bool{"remove_data": removeData}, nil)
 	}, func() {
 		p.leaving = true
 		p.waitTitle.setText("Windstream is being removed")

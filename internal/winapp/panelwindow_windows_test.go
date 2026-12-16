@@ -25,6 +25,7 @@ import (
 
 	"github.com/coral-coder/windstream/internal/auth"
 	"github.com/coral-coder/windstream/internal/control"
+	"github.com/coral-coder/windstream/internal/window"
 )
 
 const testPassword = "correct-horse-battery-staple"
@@ -318,7 +319,7 @@ func TestPanelProcessOverPipe(t *testing.T) {
 			}
 		}
 	}()
-	go func() { _ = bridge.Serve(pr, &lockedWriter{w: stdin}) }()
+	go func() { _ = bridge.Serve(pr, window.NewLockedWriter(stdin)) }()
 
 	fail := func(format string, args ...any) {
 		t.Helper()

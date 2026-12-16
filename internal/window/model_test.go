@@ -1,4 +1,4 @@
-package winapp
+package window
 
 import (
 	"encoding/json"
@@ -18,7 +18,7 @@ const modelPassword = "a-long-test-password"
 
 // modelBridge is the real control panel of a controller that is not
 // running, and the window's way of calling it.
-func modelBridge(t *testing.T) panelAPI {
+func modelBridge(t *testing.T) API {
 	t.Helper()
 	b, err := control.NewOfflineBridge(control.Options{DataDir: t.TempDir(), Dev: true, Version: "9.9.9",
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Logs: control.NewLogBuffer(50)})
@@ -34,46 +34,46 @@ func modelBridge(t *testing.T) panelAPI {
 // a code from the authenticator, against the real handlers.
 func TestModelFirstRunSetup(t *testing.T) {
 	api := modelBridge(t)
-	var st panelState
-	if err := api.do("/api/state", nil, &st); err != nil {
+	var st State
+	if err := api.Do("/api/state", nil, &st); err != nil {
 		t.Fatal(err)
 	}
 	if !st.SetupNeeded || st.LoggedIn {
 		t.Fatalf("a new install: setup needed %v, signed in %v", st.SetupNeeded, st.LoggedIn)
 	}
-	var acct newAccount
-	err := api.do("/api/setup/begin", map[string]string{"username": "tester", "password": "short"}, &acct)
+	var acct NewAccount
+	err := api.Do("/api/setup/begin", map[string]string{"username": "tester", "password": "short"}, &acct)
 	if err == nil || !strings.Contains(err.Error(), "12 characters") {
 		t.Fatalf("a short password: %v", err)
 	}
-	if err := api.do("/api/setup/begin", map[string]string{"username": "tester", "password": modelPassword}, &acct); err != nil {
+	if err := api.Do("/api/setup/begin", map[string]string{"username": "tester", "password": modelPassword}, &acct); err != nil {
 		t.Fatal(err)
 	}
 	if acct.Token == "" || len(acct.Secret) != 32 || !strings.HasPrefix(acct.OTPAuth, "otpauth://totp/") {
 		t.Fatalf("new account answer lacks a token, key or authenticator link")
 	}
-	if qr, err := qrModules(acct.OTPAuth); err != nil || len(qr) < 21 || len(qr[0]) != len(qr) {
+	if qr, err := QRModules(acct.OTPAuth); err != nil || len(qr) < 21 || len(qr[0]) != len(qr) {
 		t.Fatalf("QR code: %d modules, %v", len(qr), err)
 	}
-	if s := groupSecret(acct.Secret); strings.ReplaceAll(s, " ", "") != acct.Secret || !strings.Contains(s, " ") {
+	if s := GroupSecret(acct.Secret); strings.ReplaceAll(s, " ", "") != acct.Secret || !strings.Contains(s, " ") {
 		t.Errorf("key shown as %d characters in groups", len(s))
 	}
 	// Not an account until the code is confirmed.
-	if err := api.do("/api/state", nil, &st); err != nil || !st.SetupNeeded {
+	if err := api.Do("/api/state", nil, &st); err != nil || !st.SetupNeeded {
 		t.Fatalf("before the code: setup needed %v, %v", st.SetupNeeded, err)
 	}
-	if err := api.do("/api/setup/finish", map[string]string{"token": acct.Token, "code": "000000x"}, nil); err == nil {
+	if err := api.Do("/api/setup/finish", map[string]string{"token": acct.Token, "code": "000000x"}, nil); err == nil {
 		t.Fatal("a wrong code was accepted")
 	}
 	code, err := auth.TOTPCode(acct.Secret, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := api.do("/api/setup/finish", map[string]string{"token": acct.Token, "code": code}, nil); err != nil {
+	if err := api.Do("/api/setup/finish", map[string]string{"token": acct.Token, "code": code}, nil); err != nil {
 		t.Fatal(err)
 	}
-	st = panelState{}
-	if err := api.do("/api/state", nil, &st); err != nil {
+	st = State{}
+	if err := api.Do("/api/state", nil, &st); err != nil {
 		t.Fatal(err)
 	}
 	if st.SetupNeeded || !st.LoggedIn || st.User != "tester" || len(st.Users) != 1 || !st.Users[0].TOTP {
@@ -82,17 +82,17 @@ func TestModelFirstRunSetup(t *testing.T) {
 	if st.Settings == nil || st.Version != "9.9.9" {
 		t.Fatalf("signed-in state lacks settings or version %q", st.Version)
 	}
-	if got := st.userLine(st.Users[0]); got != "tester (you)" {
+	if got := st.UserLine(st.Users[0]); got != "tester (you)" {
 		t.Errorf("account line %q", got)
 	}
 	// Sign out, then back in with the password.
-	if err := api.do("/api/logout", struct{}{}, nil); err != nil {
+	if err := api.Do("/api/logout", struct{}{}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := api.do("/api/login", map[string]string{"username": "tester", "password": "not the password"}, nil); err == nil {
+	if err := api.Do("/api/login", map[string]string{"username": "tester", "password": "not the password"}, nil); err == nil {
 		t.Fatal("a wrong password signed in")
 	}
-	if err := api.do("/api/login", map[string]string{"username": "tester", "password": modelPassword}, nil); err != nil {
+	if err := api.Do("/api/login", map[string]string{"username": "tester", "password": modelPassword}, nil); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -100,12 +100,12 @@ func TestModelFirstRunSetup(t *testing.T) {
 // Every field the window reads is one the server sends under that name.
 func TestModelMatchesServerState(t *testing.T) {
 	api := modelBridge(t)
-	var acct newAccount
-	if err := api.do("/api/setup/begin", map[string]string{"username": "tester", "password": modelPassword}, &acct); err != nil {
+	var acct NewAccount
+	if err := api.Do("/api/setup/begin", map[string]string{"username": "tester", "password": modelPassword}, &acct); err != nil {
 		t.Fatal(err)
 	}
 	code, _ := auth.TOTPCode(acct.Secret, time.Now())
-	if err := api.do("/api/setup/finish", map[string]string{"token": acct.Token, "code": code}, nil); err != nil {
+	if err := api.Do("/api/setup/finish", map[string]string{"token": acct.Token, "code": code}, nil); err != nil {
 		t.Fatal(err)
 	}
 	r, err := api("GET", "/api/state", "")
@@ -139,7 +139,7 @@ func TestModelMatchesServerState(t *testing.T) {
 			}
 		}
 	}
-	check("", reflect.TypeOf(panelState{}), real)
+	check("", reflect.TypeOf(State{}), real)
 	sort.Strings(missing)
 	// Sent only when there is something to say.
 	sometimes := map[string]bool{}
@@ -154,31 +154,31 @@ func TestModelMatchesServerState(t *testing.T) {
 }
 
 func TestModelTexts(t *testing.T) {
-	s := &panelState{User: "Ana", Users: []panelUser{{Name: "Ana", TOTP: true}, {Name: "Bo"}}}
-	if got := s.userLine(s.Users[1]); !strings.Contains(got, "Bo") || !strings.Contains(got, "no 2-step code") {
+	s := &State{User: "Ana", Users: []User{{Name: "Ana", TOTP: true}, {Name: "Bo"}}}
+	if got := s.UserLine(s.Users[1]); !strings.Contains(got, "Bo") || !strings.Contains(got, "no 2-step code") {
 		t.Errorf("an account without a code reads %q", got)
 	}
-	if s.linkText() == "" {
+	if s.LinkText() == "" {
 		t.Error("no text while the link is being worked out")
 	}
 	s.Link = "https://example.invalid/"
-	if got := s.linkText(); got != s.Link {
+	if got := s.LinkText(); got != s.Link {
 		t.Errorf("link reads %q", got)
 	}
-	if got := withChoice([]choice{{"a", "A"}}, "zz"); len(got) != 2 || got[1].value != "zz" {
+	if got := WithChoice([]Choice{{"a", "A"}}, "zz"); len(got) != 2 || got[1].Value != "zz" {
 		t.Errorf("a value outside the list is dropped: %v", got)
 	}
-	if got := withChoice([]choice{{"a", "A"}}, "a"); len(got) != 1 {
+	if got := WithChoice([]Choice{{"a", "A"}}, "a"); len(got) != 1 {
 		t.Errorf("a listed value is added twice: %v", got)
 	}
 	if !isHomeIP("192.168.1.20") || isHomeIP("8.8.8.8") {
 		t.Error("home addresses are told apart wrongly")
 	}
-	u := panelUpdate{Supported: true, Current: "1.0.0", Latest: "1.0.1", Available: true}
-	if got := u.line(); !strings.Contains(got, "1.0.1") {
+	u := Update{Supported: true, Current: "1.0.0", Latest: "1.0.1", Available: true}
+	if got := u.Line(); !strings.Contains(got, "1.0.1") {
 		t.Errorf("update line %q", got)
 	}
-	if !(panelUpdate{State: "downloading"}).busy() || (panelUpdate{}).busy() {
+	if !(Update{State: "downloading"}).Busy() || (Update{}).Busy() {
 		t.Error("update busy state is wrong")
 	}
 }
@@ -189,4 +189,44 @@ var optionalStateFields = []string{
 	"network.public_check_detail", "network.public_check_foreign", "network.seen_from_outside",
 	"stream.audio_notice", "stream.error", "stream.stats.audio_error", "stream.stats.error",
 	"update.checked", "update.error", "update.latest", "update.progress", "update.state",
+}
+
+// The same words serve the Windows window and the Mac one; only the name
+// of the computer and the line ends differ.
+func TestModelWordsForMacAndPC(t *testing.T) {
+	was := Mac
+	defer func() { Mac = was }()
+	s := &State{Deps: []Dep{
+		{ID: "ffmpeg", Name: "Encoder", State: "ready"},
+		{ID: "perm-screen", Name: "Screen Recording permission", State: "error", Action: "allow",
+			Detail: "Needed to stream the screen: System Settings and so on"},
+		{ID: "x", Name: "Other", State: "error", Detail: "it broke"},
+	}}
+	s.Network.CGNAT = true
+
+	Mac = true
+	if NL() != "\n" {
+		t.Errorf("Mac line end %q", NL())
+	}
+	mac := s.DepsText()
+	if want := "Encoder: ready\nScreen Recording permission: not allowed yet\nOther: problem: it broke"; mac != want {
+		t.Errorf("Mac setup list reads\n%q\nwant\n%q", mac, want)
+	}
+	if strings.Contains(mac, "\r") {
+		t.Errorf("Mac text has a Windows line end: %q", mac)
+	}
+	if got := s.NetWarning(); !strings.Contains(got, "this Mac") || strings.Contains(got, "PC") {
+		t.Errorf("Mac wording %q", got)
+	}
+
+	Mac = false
+	if NL() != "\r\n" {
+		t.Errorf("Windows line end %q", NL())
+	}
+	if got := s.DepsText(); got != strings.ReplaceAll(mac, "\n", "\r\n") {
+		t.Errorf("Windows setup list reads %q", got)
+	}
+	if got := s.NetWarning(); !strings.Contains(got, "this PC") || strings.Contains(got, "Mac") {
+		t.Errorf("Windows wording %q", got)
+	}
 }

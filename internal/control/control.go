@@ -41,8 +41,10 @@ type Platform interface {
 	Uninstall(removeData bool) error
 	// Quit stops the app.
 	Quit()
-	// PanelReady publishes the dashboard address (it can move off the
-	// default port if something else uses it).
+	// PanelReady publishes the browser dashboard's address (it can move
+	// off the default port if something else uses it). The address is ""
+	// when the control panel is the platform's own window (PanelHost):
+	// there is no address then.
 	PanelReady(url string)
 }
 
@@ -262,6 +264,11 @@ func (c *Controller) ensurePorts() error {
 	}
 	if c.opts.PanelAddr != "" {
 		c.panelAddr = c.opts.PanelAddr
+	} else if c.windowPanel() {
+		// The control panel is the Windstream window: no port is opened
+		// for it, so there is none to check or to move. (The address only
+		// names the control panel inside this process.)
+		c.panelAddr = fmt.Sprintf("127.0.0.1:%d", panelPort)
 	} else {
 		if !netx.LoopbackTCPFree(panelPort) {
 			p, err := netx.PickPort(netx.LoopbackTCPFree, []int{47333, 47334, 47335, 47336, 47337, 47338}, https, iceTCP)
@@ -337,6 +344,15 @@ func (c *Controller) httpsError() string {
 	return ""
 }
 
+// windowPanel reports whether the control panel is the platform's own
+// window (the Windows and Mac apps), so that no local port is opened for
+// it. Development mode and an address given on the command line serve the
+// browser dashboard instead.
+func (c *Controller) windowPanel() bool {
+	_, ok := c.opts.Platform.(PanelHost)
+	return ok && !c.opts.Dev && c.opts.PanelAddr == ""
+}
+
 // servePanel serves the dashboard on its loopback port (the browser
 // dashboard: development, and platforms without a window of their own).
 func (c *Controller) servePanel(ctx context.Context, panelErr chan<- error) error {
@@ -376,10 +392,10 @@ func (c *Controller) Run(ctx context.Context) error {
 	c.panel = newPanel(c)
 	panelErr := make(chan error, 1)
 	controlPanel := c.PanelURL()
-	if host, ok := c.opts.Platform.(PanelHost); ok && !c.opts.Dev && c.opts.PanelAddr == "" {
+	if c.windowPanel() {
 		// The platform shows the control panel in its own window: no
 		// dashboard port is opened at all.
-		host.HostPanel(newPanelBridge(c.panel))
+		c.opts.Platform.(PanelHost).HostPanel(newPanelBridge(c.panel))
 		c.opts.Platform.PanelReady("")
 		controlPanel = "the Windstream window (no local port)"
 	} else if err := c.servePanel(ctx, panelErr); err != nil {
