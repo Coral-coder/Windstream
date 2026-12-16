@@ -5,6 +5,7 @@ package winapp
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -15,20 +16,19 @@ import (
 	"syscall"
 	"unsafe"
 
-	webview2 "github.com/jchv/go-webview2"
-	"github.com/jchv/go-webview2/webviewloader"
 	"golang.org/x/sys/windows"
 
 	"github.com/coral-coder/windstream/internal/control"
 	"github.com/coral-coder/windstream/internal/safe"
 )
 
-// The control panel is a window of its own (WebView2, part of Windows),
-// not a page in the browser, and no port is opened for it. The window runs
-// in its own process (`--panel`), started by the streaming server: if it
-// ever fails, streaming does not. The two talk over the child's stdin and
-// stdout, one JSON object per line: API requests one way (see
-// control.PanelBridge), answers and commands ("focus") the other.
+// The control panel is a native window of its own (ordinary Windows
+// controls, see ui_windows.go and panelui_windows.go): no browser, no web
+// view and no port. The window runs in its own process (`--panel`),
+// started by the streaming server: if it ever fails, streaming does not.
+// The two talk over the child's stdin and stdout, one JSON object per line:
+// API requests one way (see control.PanelBridge), answers and commands
+// ("focus") the other.
 
 // showPanelEvent is signalled to open (or bring forward) the window: by
 // the launcher on double-click, and by the tray menu.
@@ -64,24 +64,35 @@ func ShowPanel() error {
 	return windows.SetEvent(ev)
 }
 
-// HostPanel (control.PanelHost) waits for requests to show the window.
+// HostPanel (control.PanelHost) waits for requests to show the window, and
+// tells launchers that this version is running and can show it.
 func (p *platform) HostPanel(b *control.PanelBridge) {
+	log := b.Log()
 	sid, err := currentUserSID()
 	if err != nil {
+		log.Error("the Windstream window cannot be opened from the desktop: no user to allow", "err", err)
 		return
 	}
 	// The launcher runs unelevated: allow this user at medium integrity to
 	// signal the event, nobody else.
 	sd, err := windows.SecurityDescriptorFromString("D:(A;;0x1F0003;;;SY)(A;;0x1F0003;;;BA)(A;;0x1F0003;;;" + sid + ")S:(ML;;NW;;;ME)")
 	if err != nil {
+		log.Error("the Windstream window cannot be opened from the desktop", "err", err)
 		return
 	}
 	sa := &windows.SecurityAttributes{Length: uint32(unsafe.Sizeof(windows.SecurityAttributes{})), SecurityDescriptor: sd}
 	name, _ := windows.UTF16PtrFromString(showPanelEvent)
 	ev, err := windows.CreateEvent(sa, 0, 0, name)
 	if err != nil {
+		log.Error("the Windstream window cannot be opened from the desktop", "err", err)
 		return
 	}
+	if err := publishRunning(sid, Version); err != nil {
+		log.Warn("could not tell the launcher which version is running", "err", err)
+	}
+	// 1.0.19 showed the control panel in an embedded web view, which kept
+	// its files here. Nothing uses them now.
+	safe.Go(log, "old web view files", func() { _ = os.RemoveAll(filepath.Join(DataDir, "webview")) })
 	pw := &panelWindow{bridge: b, log: b.Log()}
 	safe.Go(pw.log, "control window requests", func() {
 		for {
@@ -112,15 +123,18 @@ func (pw *panelWindow) show() {
 	}
 	exe, err := os.Executable()
 	if err != nil {
+		pw.log.Error("could not open the Windstream window", "error", err)
 		return
 	}
 	cmd := exec.Command(exe, panelFlag)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
+		pw.log.Error("could not open the Windstream window", "error", err)
 		return
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
+		pw.log.Error("could not open the Windstream window", "error", err)
 		return
 	}
 	var stderr strings.Builder
@@ -147,56 +161,26 @@ func (pw *panelWindow) show() {
 // PanelWindow implements --panel: the Windstream window. It closes when
 // the streaming server that started it stops.
 func PanelWindow() error {
-	if _, err := webviewloader.GetInstalledVersion(); err != nil {
-		const idYes = 6
-		if messageBox("The Windstream window needs Microsoft Edge WebView2, which is part of Windows but missing or damaged on this PC.\n\nOpen Microsoft's download page?", mbYesNo|mbIconWarning) == idYes {
-			openURL("https://go.microsoft.com/fwlink/p/?LinkId=2124703")
-		}
-		return nil
-	}
-	page, err := control.PanelHTML()
-	if err != nil {
-		return err
-	}
+	// A window belongs to the thread that made it.
 	runtime.LockOSThread()
-	w := webview2.NewWithOptions(webview2.WebViewOptions{
-		DataPath:  filepath.Join(DataDir, "webview"),
-		AutoFocus: true,
-		WindowOptions: webview2.WindowOptions{
-			Title: "Windstream", Width: 1180, Height: 920, Center: true,
-		},
-	})
-	if w == nil {
-		return errors.New("the Windstream window could not be created")
-	}
-	defer w.Destroy()
-	hwnd := uintptr(w.Window())
-	setWindowIcon(hwnd)
-
 	client := &bridgeClient{w: json.NewEncoder(os.Stdout), pending: map[int]chan control.BridgeResponse{}}
-	if err := w.Bind("windstreamCall", client.call); err != nil {
-		return err
+	win, err := newPanelUI(client.call)
+	if err != nil {
+		return fmt.Errorf("the Windstream window could not be created: %w", err)
 	}
-	if err := w.Bind("windstreamOpen", func(url string) {
-		if strings.HasPrefix(url, "https://") || strings.HasPrefix(url, "http://") {
-			openURL(url)
-		}
-	}); err != nil {
-		return err
-	}
+	hwnd := win.u.hwnd
+	setWindowIcon(hwnd)
 	go func() {
 		client.readLoop(os.Stdin, func(cmd string) {
 			if cmd == "focus" {
-				w.Dispatch(func() { bringToFront(hwnd) })
+				win.u.post(func() { bringToFront(hwnd) })
 			}
 		})
-		// The server stopped (quit, update, uninstall). Terminate only
-		// works on the window's own thread.
-		w.Dispatch(w.Terminate)
+		// The server stopped (quit, update, uninstall).
+		win.u.post(win.u.close)
 	}()
-	w.SetHtml(page)
 	bringToFront(hwnd)
-	w.Run()
+	win.u.run()
 	return nil
 }
 

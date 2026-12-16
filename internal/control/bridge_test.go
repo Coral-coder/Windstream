@@ -94,23 +94,3 @@ func TestBridgeServeOverPipe(t *testing.T) {
 		t.Fatalf("answer %q: %+v %v", out.String(), r, err)
 	}
 }
-
-func TestPanelHTMLIsSelfContained(t *testing.T) {
-	page, err := PanelHTML()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, ref := range []string{`src="/`, `href="/`} {
-		if strings.Contains(page, ref) {
-			t.Errorf("page still refers to a server file (%s…)", ref)
-		}
-	}
-	for _, want := range []string{"<style>", "windstreamCall", "data:image/png;base64,"} {
-		if !strings.Contains(page, want) {
-			t.Errorf("page lacks %q", want)
-		}
-	}
-	if strings.Contains(page, "Authenticator code <input name=\"code\" inputmode=\"numeric\" autocomplete=\"one-time-code\" maxlength=\"6\"></label>\n      <button type=\"submit\">Sign in") {
-		t.Error("the sign-in form still asks for an authenticator code")
-	}
-}

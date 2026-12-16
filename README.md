@@ -9,9 +9,9 @@ HTTPS link with two-step sign-in. Windstream is one program, `Windstream.exe`.
    [latest release](../../releases/latest) onto the gaming PC and
    double-click it.
 2. Approve the one Windows administrator prompt.
-3. Your browser opens the Windstream dashboard. Create your account and scan
-   the QR code with an authenticator app.
-4. Open the link shown on the dashboard (or scan its QR code) on your phone,
+3. The Windstream window opens. Create your account and scan the QR code
+   with an authenticator app.
+4. Open the link shown in the window (or scan its QR code) on your phone,
    laptop or TV. Sign in and play.
 
 There are no scripts, config files or command lines to deal with.
@@ -42,12 +42,12 @@ below.
   [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver)
   and [ViGEmBus](https://github.com/nefarius/ViGEmBus). Each download is
   pinned to an exact version and checked against its SHA-256 hash before use.
-  The dashboard shows progress.
+  The Windstream window shows progress.
 - **Makes itself reachable.** It opens the router ports with UPnP and finds
   your public IP. It then gets a real Let's Encrypt certificate for a name
   like `203-0-113-5.sslip.io`, so the link works with no browser warnings. If
-  your router refuses UPnP, the dashboard lists the two port forwards to add
-  by hand.
+  your router refuses UPnP, the Windstream window lists the two port forwards
+  to add by hand.
 - **Creates a screen to stream.** When someone connects, it switches on a
   virtual monitor at your chosen resolution and makes it the main display. It
   can also open Steam Big Picture. When the last viewer leaves, your normal
@@ -64,8 +64,8 @@ below.
 - **Recovers by itself.** The streaming server runs as a separate process
   watched by the tray app. If it ever crashes or locks up, it is restarted
   within seconds with the screen layout restored, and browsers reconnect on
-  their own. The cause is written to `logs\crash.log` and shown on the
-  dashboard. **Download logs** on the dashboard (or **Open logs folder** in
+  their own. The cause is written to `logs\crash.log` and shown in the
+  Windstream window. **Save logs** there (or **Open logs folder** in
   the tray menu) gives you everything needed for a bug report in one zip,
   with passwords and authenticator secrets left out.
 - **Supports controllers.** Pair a Bluetooth or USB controller with the
@@ -84,9 +84,11 @@ below.
   Windstream's own page. Strict CSP and HSTS headers are set.
 - **Encryption.** HTTPS uses TLS 1.2 or newer with AEAD ciphers only. Media
   is encrypted with DTLS-SRTP.
-- **Dashboard.** The dashboard only listens on `127.0.0.1`. It rejects
-  foreign `Host` and `Origin` headers, and it requires sign-in once an account
-  exists.
+- **Control panel.** On Windows the control panel is a window of the app
+  itself, not a web page: it opens no port at all and talks to the server
+  over a private pipe. It requires sign-in once an account exists. (On a Mac
+  and in the dev mode it is a page that only listens on `127.0.0.1` and
+  rejects foreign `Host` and `Origin` headers.)
 - **Secrets on disk.** Settings, password hashes, TOTP secrets and TLS keys
   live in `C:\ProgramData\Windstream`. Only SYSTEM and Administrators can
   read that folder.
@@ -99,11 +101,11 @@ below.
 - **Secure screens.** Windows does not let any app capture the lock screen
   or UAC prompts, so the stream pauses while they show.
 - **Shared IPs.** If your internet provider puts you behind a shared IP
-  (CGNAT), the dashboard says so. In that case the link only works at home.
+  (CGNAT), the Windstream window says so. In that case the link only works at home.
 - **Reboot after first setup.** If the controller driver asks for a reboot,
   restart the PC once after the first setup.
-- **Uninstalling.** Use *Apps & features → Windstream*, or the button at the
-  bottom of the dashboard. ViGEmBus stays installed, because other apps share
+- **Uninstalling.** Use *Apps & features → Windstream*, or the button on the
+  Help tab of the Windstream window. ViGEmBus stays installed, because other apps share
   it. Remove it separately under *Apps & features* if you want.
 
 ## Code signing

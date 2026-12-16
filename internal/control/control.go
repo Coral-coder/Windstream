@@ -375,11 +375,13 @@ func (c *Controller) Run(ctx context.Context) error {
 	}
 	c.panel = newPanel(c)
 	panelErr := make(chan error, 1)
+	controlPanel := c.PanelURL()
 	if host, ok := c.opts.Platform.(PanelHost); ok && !c.opts.Dev && c.opts.PanelAddr == "" {
 		// The platform shows the control panel in its own window: no
 		// dashboard port is opened at all.
 		host.HostPanel(newPanelBridge(c.panel))
 		c.opts.Platform.PanelReady("")
+		controlPanel = "the Windstream window (no local port)"
 	} else if err := c.servePanel(ctx, panelErr); err != nil {
 		return err
 	}
@@ -396,7 +398,7 @@ func (c *Controller) Run(ctx context.Context) error {
 		c.requestRestart()
 	})
 
-	c.log.Info("windstream running", "dashboard", c.PanelURL(), "https_port", c.Config().ListenPort(),
+	c.log.Info("windstream running", "control_panel", controlPanel, "https_port", c.Config().ListenPort(),
 		"media_udp_port", c.Config().WebRTC.UDPPort, "version", c.opts.Version)
 	watch := time.NewTicker(2 * time.Second)
 	defer watch.Stop()

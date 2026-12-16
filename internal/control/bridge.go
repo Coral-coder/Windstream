@@ -6,15 +6,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
 	"strings"
 	"sync"
-
-	"github.com/coral-coder/windstream/web"
 )
 
 // PanelHost is implemented by platforms that show the control panel in a
@@ -63,6 +60,22 @@ func newPanelBridge(p *panel) *PanelBridge {
 		}
 	}
 	return &PanelBridge{h: p.routes(), host: host, log: p.c.log}
+}
+
+// NewOfflineBridge is the bridge to the control panel of a controller
+// that is not running: no streaming, no network and nothing listening.
+// The Windstream window's tests use it to go through first-run setup and
+// sign-in against the real handlers, with the accounts kept in
+// opts.DataDir. Calls that restart parts of a running controller (saving
+// settings or ports) are not for it.
+func NewOfflineBridge(opts Options) (*PanelBridge, error) {
+	c, err := New(opts)
+	if err != nil {
+		return nil, err
+	}
+	c.panelAddr = fmt.Sprintf("127.0.0.1:%d", c.Config().Server.PanelPort)
+	c.panel = newPanel(c)
+	return newPanelBridge(c.panel), nil
 }
 
 // Log is the controller's logger, for the window's own messages.
@@ -137,48 +150,4 @@ func (b *PanelBridge) Serve(r io.Reader, w io.Writer) error {
 		}()
 	}
 	return sc.Err()
-}
-
-// PanelHTML is the control panel as one self-contained page (styles,
-// script and images inlined), for a window that shows it without a server.
-func PanelHTML() (string, error) {
-	read := func(name string) (string, error) {
-		b, err := fs.ReadFile(web.Admin, "admin/"+name)
-		return string(b), err
-	}
-	page, err := read("index.html")
-	if err != nil {
-		return "", err
-	}
-	css, err := read("admin.css")
-	if err != nil {
-		return "", err
-	}
-	js, err := read("admin.js")
-	if err != nil {
-		return "", err
-	}
-	for _, img := range []string{"logo.png", "favicon.png"} {
-		data, err := read(img)
-		if err != nil {
-			return "", err
-		}
-		page = strings.ReplaceAll(page, `"/`+img+`"`, `"data:image/png;base64,`+base64.StdEncoding.EncodeToString([]byte(data))+`"`)
-	}
-	repl := func(old, new string) error {
-		if !strings.Contains(page, old) {
-			return fmt.Errorf("control panel page: %q not found", old)
-		}
-		page = strings.Replace(page, old, new, 1)
-		return nil
-	}
-	if err := repl(`<link rel="stylesheet" href="/admin.css">`, "<style>\n"+css+"\n</style>"); err != nil {
-		return "", err
-	}
-	// "</script" cannot appear inside an inline script.
-	js = strings.ReplaceAll(js, "</script", `<\/script`)
-	if err := repl(`<script src="/admin.js"></script>`, "<script>\n"+js+"\n</script>"); err != nil {
-		return "", err
-	}
-	return page, nil
 }
