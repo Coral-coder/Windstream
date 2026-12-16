@@ -97,12 +97,15 @@ func TestPanelSocketSetupAndSignIn(t *testing.T) {
 		_, err := a.Call("GET", "/api/state", "")
 		return err == nil
 	})
-	_, sock := socketPath(dir)
+	// (A test's temporary folder can be too long for a socket address on
+	// a Mac, and then the socket lives in a folder of its own: check the
+	// folder the socket is really in.)
+	sockDir, sock := socketPath(dir)
 	if fi, err := os.Stat(sock); err != nil || fi.Mode().Perm() != 0o600 {
 		t.Fatalf("socket: %v %v, want only this user allowed", fi, err)
 	}
-	if fi, err := os.Stat(dir); err != nil || fi.Mode().Perm() != 0o700 {
-		t.Fatalf("socket folder: %v %v, want only this user allowed", fi, err)
+	if fi, err := os.Stat(sockDir); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Fatalf("socket folder %s: %v %v, want only this user allowed", sockDir, fi, err)
 	}
 	if st := state(t, a); st["setup_needed"] != true || st["logged_in"] == true {
 		t.Fatalf("fresh server: setup_needed=%v logged_in=%v", st["setup_needed"], st["logged_in"])
@@ -200,8 +203,15 @@ func TestPanelSocketSetupAndSignIn(t *testing.T) {
 }
 
 func TestPanelSocketLongDataDir(t *testing.T) {
+	// The real fallback root is /tmp. A test's own temporary folder is
+	// too long to stand in for it on a Mac, so use a short one.
+	root, err := os.MkdirTemp("/tmp", "ws-sock-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(root) })
 	old := sockFallbackRoot
-	sockFallbackRoot = t.TempDir()
+	sockFallbackRoot = root
 	defer func() { sockFallbackRoot = old }()
 	dir := filepath.Join(t.TempDir(), strings.Repeat("a-very-long-folder-name/", 5), "Windstream")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
