@@ -19,22 +19,34 @@ import (
 	"github.com/coral-coder/windstream/internal/window"
 )
 
-var procDrawTextW = user32.NewProc("DrawTextW")
-
-// cramped lists the labels on screen whose words need more room than the
-// label has: Windows cuts off what does not fit without a word.
+// cramped lists what does not fit on the screen showing: the labels whose
+// words need more room than the label has (Windows cuts off what does not
+// fit without a word), and anything that reaches outside the area it is
+// in. The words measured are the ones the control itself holds.
 func cramped(u *ui) []string {
-	const dtWordBreak, dtExpandTabs, dtCalcRect, dtNoPrefix = 0x10, 0x40, 0x400, 0x800
 	var out []string
 	hdc, _, _ := procGetDC.Call(u.hwnd)
 	defer func() { _, _, _ = procReleaseDC.Call(u.hwnd, hdc) }()
 	for _, c := range u.all {
-		if c.kind != kindLabel || c.text == "" || !c.visible() {
+		if !c.visible() {
 			continue
 		}
+		pw, ph := u.clientW, u.clientH
+		if c.parent != nil {
+			pw, ph = c.parent.w, c.parent.h
+		}
+		// (A drop-down list's height is that of its list when it drops.)
+		if c.kind != kindCombo && (c.x < 0 || c.y < 0 || c.x+c.w > pw || c.y+c.h > ph) {
+			out = append(out, fmt.Sprintf("a control with %q at %d,%d (%d by %d) reaches outside its %d by %d area", c.text, c.x, c.y, c.w, c.h, pw, ph))
+		}
+		if c.kind != kindLabel || c.text == "" {
+			continue
+		}
+		buf := make([]uint16, 8192)
+		n, _, _ := procGetWindowTextW.Call(c.hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
 		old, _, _ := procSelectObject.Call(hdc, u.fonts[c.font])
 		rc := rect{right: int32(u.px(c.w))}
-		_, _, _ = procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(utf16(c.text))), ^uintptr(0), uintptr(unsafe.Pointer(&rc)),
+		_, _, _ = procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(&buf[0])), n, uintptr(unsafe.Pointer(&rc)),
 			dtCalcRect|dtWordBreak|dtExpandTabs|dtNoPrefix)
 		_, _, _ = procSelectObject.Call(hdc, old)
 		if wide, tall := int(rc.right)-u.px(c.w), int(rc.bottom)-u.px(c.h); wide > 0 || tall > 0 {
@@ -156,6 +168,9 @@ func TestPanelWindowShowsControlPanelLongTexts(t *testing.T) {
 		return up
 	}
 	const crash = "Dec 16 01:02:03: panic: runtime error: invalid memory address or nil pointer dereference"
+	// The supervisor keeps at most 300 characters of a crash's first line.
+	longCrash := "panic: " + strings.Repeat("a wrapped error that carries what every layer under it had to say: ", 5)
+	longCrash = longCrash[:300]
 	// What a PC with no internet yet says about its first download, cut
 	// the way the server cuts it.
 	noHost := `Get "` + deps.FFmpeg.URL + `": dial tcp: lookup github.com: no such host`
@@ -164,11 +179,45 @@ func TestPanelWindowShowsControlPanelLongTexts(t *testing.T) {
 	// so that a case that never reached the window cannot pass.
 	cases := []struct {
 		name  string
+		grows bool  // more than the window holds at its usual size
+		away  bool  // it comes while the window is minimized
 		tabs  []int // the tabs to keep a picture of
 		tweak func(*window.State)
 		says  func() (where *widget, words string)
 	}{
-		{"everything at once", []int{0, 1, 3, 4}, func(s *window.State) {
+		{"a link that fails from outside, after a crash", false, false, []int{0}, func(s *window.State) {
+			s.Link = lan
+			s.Network = network(window.Net{UPnP: "error", PublicCheck: "failed", Forward: forwards,
+				PublicCheckDetail: "could not connect (connection refused): the port is not forwarded to this PC, or the router cannot reach its own public address from inside your home"})
+			s.LastCrash = crash
+		}, func() (*widget, string) { return win.homeNotices, "on the Help tab to send the details." }},
+		{"the router answers instead, ports opened", false, false, []int{0}, func(s *window.State) {
+			s.Link = pub
+			s.Network = network(window.Net{UPnP: "mapped", PublicCheck: "failed", PublicCheckForeign: true, Forward: forwards, SeenFromOutside: true})
+		}, func() (*widget, string) { return win.homeNotices, "try it on your phone with Wi-Fi off." }},
+		{"the router answers instead", false, false, []int{0, 1}, func(s *window.State) {
+			s.Link = pub
+			s.Network = network(window.Net{UPnP: "unavailable", PublicCheck: "failed", PublicCheckForeign: true, Forward: forwards})
+		}, func() (*widget, string) { return win.homeNotices, "Windstream re-checks every few minutes." }},
+		{"the router cannot loop back", false, false, []int{0, 1}, func(s *window.State) {
+			s.Link = pub
+			s.Network = network(window.Net{UPnP: "mapped", PublicCheck: "failed", Forward: forwards})
+		}, func() (*widget, string) { return win.homeNotices, "At home, use " + lan + "." }},
+		{"a shared public address", false, false, []int{0}, func(s *window.State) {
+			s.Link = lan
+			s.Network = network(window.Net{UPnP: "unavailable", CGNAT: true, Forward: forwards})
+			s.Network.Hostname, s.Network.PublicURL = "", ""
+		}, func() (*widget, string) { return win.homeNotices, "ask your ISP for a public IP." }},
+		{"an update that installs by itself", false, false, []int{4}, func(s *window.State) {
+			s.Update = update(window.Update{Available: true, Unattended: true, Auto: true})
+		}, func() (*widget, string) { return win.updLine, "viewers reconnect by themselves." }},
+		{"an update downloading", false, false, []int{4}, func(s *window.State) {
+			s.Update = update(window.Update{Available: true, Unattended: true, Auto: true, State: "downloading", Progress: 45})
+		}, func() (*widget, string) { return win.updLine, "Downloading Windstream 1.0.22… 45%" }},
+		{"an update installing", false, false, []int{4}, func(s *window.State) {
+			s.Update = update(window.Update{Available: true, Unattended: true, State: "installing"})
+		}, func() (*widget, string) { return win.updLine, "this window comes back by itself." }},
+		{"everything at once", true, true, []int{0, 1, 3, 4}, func(s *window.State) {
 			s.Deps = []window.Dep{
 				{ID: "ffmpeg", Name: deps.FFmpeg.Name, State: "error", Detail: "download failed (" + noHost[:120] + "…); retrying in 5m0s"},
 				{ID: "vdd", Name: "Virtual Display Driver 25.7.23", State: "installing", Detail: "installing driver"},
@@ -189,38 +238,17 @@ func TestPanelWindowShowsControlPanelLongTexts(t *testing.T) {
 				{Time: time.Now(), User: "tester", IP: "192.168.100.200", Result: "ok"},
 			}
 		}, func() (*widget, string) { return win.homeNotices, "config.json.broken-20261216-010203." }},
-		{"a link that fails from outside, after a crash", []int{0}, func(s *window.State) {
+		{"a crash with the longest summary kept", true, false, []int{0}, func(s *window.State) {
 			s.Link = lan
 			s.Network = network(window.Net{UPnP: "error", PublicCheck: "failed", Forward: forwards,
 				PublicCheckDetail: "could not connect (connection refused): the port is not forwarded to this PC, or the router cannot reach its own public address from inside your home"})
-			s.LastCrash = crash
-		}, func() (*widget, string) { return win.homeNotices, "on the Help tab to send the details." }},
-		{"the router answers instead, ports opened", []int{0}, func(s *window.State) {
-			s.Link = pub
-			s.Network = network(window.Net{UPnP: "mapped", PublicCheck: "failed", PublicCheckForeign: true, Forward: forwards, SeenFromOutside: true})
-		}, func() (*widget, string) { return win.homeNotices, "try it on your phone with Wi-Fi off." }},
-		{"the router answers instead", []int{0, 1}, func(s *window.State) {
-			s.Link = pub
-			s.Network = network(window.Net{UPnP: "unavailable", PublicCheck: "failed", PublicCheckForeign: true, Forward: forwards})
-		}, func() (*widget, string) { return win.homeNotices, "Windstream re-checks every few minutes." }},
-		{"the router cannot loop back", []int{0, 1}, func(s *window.State) {
-			s.Link = pub
-			s.Network = network(window.Net{UPnP: "mapped", PublicCheck: "failed", Forward: forwards})
-		}, func() (*widget, string) { return win.homeNotices, "At home, use " + lan + "." }},
-		{"a shared public address", []int{0}, func(s *window.State) {
+			s.LastCrash = "Dec 16 01:02:03: " + longCrash
+			s.HTTPSError = "listen tcp :65535: bind: An attempt was made to access a socket in a way forbidden by its access permissions."
+		}, func() (*widget, string) { return win.homeNotices, longCrash[250:] + "). Use" }},
+		{"far more than the server ever says", true, false, []int{0}, func(s *window.State) {
 			s.Link = lan
-			s.Network = network(window.Net{UPnP: "unavailable", CGNAT: true, Forward: forwards})
-			s.Network.Hostname, s.Network.PublicURL = "", ""
-		}, func() (*widget, string) { return win.homeNotices, "ask your ISP for a public IP." }},
-		{"an update that installs by itself", []int{4}, func(s *window.State) {
-			s.Update = update(window.Update{Available: true, Unattended: true, Auto: true})
-		}, func() (*widget, string) { return win.updLine, "viewers reconnect by themselves." }},
-		{"an update downloading", []int{4}, func(s *window.State) {
-			s.Update = update(window.Update{Available: true, Unattended: true, Auto: true, State: "downloading", Progress: 45})
-		}, func() (*widget, string) { return win.updLine, "Downloading Windstream 1.0.22… 45%" }},
-		{"an update installing", []int{4}, func(s *window.State) {
-			s.Update = update(window.Update{Available: true, Unattended: true, State: "installing"})
-		}, func() (*widget, string) { return win.updLine, "this window comes back by itself." }},
+			s.ConfigNotice = strings.Repeat("The settings file had a problem and this notice goes on for much longer than a real one. ", 18) + "It ends here."
+		}, func() (*widget, string) { return win.homeNotices, "It ends here." }},
 	}
 	tabNames := []string{"home", "internet", "settings", "accounts", "updates", "help"}
 
@@ -236,6 +264,12 @@ func TestPanelWindowShowsControlPanelLongTexts(t *testing.T) {
 			return
 		}
 		for i, c := range cases {
+			if c.away {
+				on(func() { _, _, _ = procShowWindow.Call(u.hwnd, 6 /* minimize */) })
+				if !waitFor("the window going to the taskbar", func() bool { return u.iconic }) {
+					continue
+				}
+			}
 			mu.Lock()
 			tweak = c.tweak
 			want := answered + 2 // one answer may have been on its way already
@@ -257,6 +291,23 @@ func TestPanelWindowShowsControlPanelLongTexts(t *testing.T) {
 			if !strings.Contains(said, words) {
 				t.Errorf("%s: the window says %q where it should say %q", c.name, said, words)
 			}
+			var tall int
+			var scale float64
+			if c.away {
+				// A minimized window is left at its size, and gets the room
+				// when it is back.
+				on(func() { tall = u.clientH })
+				if tall != panelH {
+					t.Errorf("%s: the window was sized to %d high while minimized", c.name, tall)
+				}
+				on(func() { _, _, _ = procShowWindow.Call(u.hwnd, 9 /* restore */) })
+				waitFor("the window growing once it is back", func() bool { return !u.iconic && u.clientH > panelH })
+			}
+			on(func() { tall, scale = u.clientH, u.scale })
+			if !c.grows && tall != panelH {
+				t.Errorf("%s: the window grew to %d high for it", c.name, tall)
+			}
+			t.Logf("%s: the window is %d high, drawn at %.2f", c.name, tall, scale)
 			for tab, tabName := range tabNames {
 				var bad []string
 				var shown bool

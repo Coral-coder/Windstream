@@ -470,7 +470,6 @@ var (
 	procGetClientRect            = user32.NewProc("GetClientRect")
 	procCreateCompatibleDC       = gdi32.NewProc("CreateCompatibleDC")
 	procCreateCompatibleBitmap   = gdi32.NewProc("CreateCompatibleBitmap")
-	procSelectObject             = gdi32.NewProc("SelectObject")
 	procDeleteDC                 = gdi32.NewProc("DeleteDC")
 	procGetDIBits                = gdi32.NewProc("GetDIBits")
 	procBitBlt                   = gdi32.NewProc("BitBlt")

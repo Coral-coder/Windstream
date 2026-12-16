@@ -45,6 +45,8 @@ const (
 const (
 	panelW = 800
 	panelH = 560
+	// pageTop is where the tab pages start, under the title and the tabs.
+	pageTop = 74
 )
 
 const resetHint = "Forgot your password? Run Windstream-Reset-Password.exe on this PC (download it from the same page as Windstream). It sets a new password, and a new authenticator if you need one."
@@ -82,6 +84,8 @@ type panelUI struct {
 	homeNotices, homeQR, homeDeps         *widget
 	homeEngine, homeClients               *widget
 	homeEncoder, homeSound                *widget
+	homeThisPC                            *widget
+	homeRows                              []homeRow
 	netRouter, netIP, netAddr, netForward *widget
 	netPublic, netHTTPS, netMedia         *widget
 	netNote                               *widget
@@ -119,6 +123,7 @@ func newPanelUI(api window.API) (*panelUI, error) {
 	p.buildSetup()
 	p.buildLogin()
 	p.buildDash()
+	u.onScale = p.layoutHome
 	p.showScreen("wait")
 	u.startTimer(2000, p.refresh)
 	p.refresh()
@@ -370,7 +375,7 @@ func (p *panelUI) buildDash() {
 	})
 	p.tabs = u.tabs(d, 8, 44, 784, 26, []string{"Home", "Internet", "Settings", "Accounts", "Updates", "Help"})
 	for range 6 {
-		pg := u.box(d, 8, 74, 784, 480)
+		pg := u.box(d, 8, pageTop, 784, panelH-pageTop-6)
 		pg.show(false)
 		p.pages = append(p.pages, pg)
 	}
@@ -423,20 +428,77 @@ func (p *panelUI) buildHome(b *widget) {
 		}
 	})
 	p.homeCopied = u.label(b, 192, 96, 280, 18, "", fontBody, colMuted)
-	p.homeLan = u.label(b, 12, 128, 470, 52, "", fontBody, colMuted)
-	p.homeNotices = u.label(b, 12, 184, 470, 124, "", fontBody, colWarn)
-	u.label(b, 12, 316, 460, 24, "This PC", fontBig, 0)
-	row := func(y, h int, name string) *widget {
-		u.label(b, 12, y, 130, 18, name, fontBody, colMuted)
-		return u.label(b, 146, y, 336, h, "", fontBody, 0)
+	// From here down the left side is stacked by layoutHome: each text
+	// gets the room its words need, and what is under it moves.
+	p.homeLan = u.label(b, 12, 128, 470, 0, "", fontBody, colMuted)
+	p.homeNotices = u.label(b, 12, 128, 470, 0, "", fontBody, colWarn)
+	p.homeThisPC = u.label(b, 12, 132, 460, 24, "This PC", fontBig, 0)
+	row := func(name string) *widget {
+		r := homeRow{u.label(b, 12, 162, 130, 18, name, fontBody, colMuted), u.label(b, 146, 162, 336, 18, "", fontBody, 0)}
+		p.homeRows = append(p.homeRows, r)
+		return r.value
 	}
-	p.homeEngine = row(346, 34, "Streaming engine")
-	p.homeClients = row(382, 18, "Connected now")
-	p.homeEncoder = row(404, 18, "Encoder")
-	p.homeSound = row(426, 50, "Sound")
+	p.homeEngine = row("Streaming engine")
+	p.homeClients = row("Connected now")
+	p.homeEncoder = row("Encoder")
+	p.homeSound = row("Sound")
 	p.homeQR = u.picture(b, 510, 8, 256, 256)
 	u.label(b, 510, 276, 256, 18, "Set up on this PC", fontBold, 0)
-	p.homeDeps = u.label(b, 510, 298, 262, 178, "", fontBody, colMuted)
+	p.homeDeps = u.label(b, 510, 298, 262, 18, "", fontBody, colMuted)
+	p.layoutHome()
+}
+
+// homeRow is one line of "This PC": what it is and how it stands.
+type homeRow struct{ name, value *widget }
+
+// layoutHome stacks the Home tab's texts under each other, each as tall
+// as its words need: a long notice pushes down what is under it instead
+// of losing its last lines. If that takes more room than the window has,
+// the window grows.
+func (p *panelUI) layoutHome() {
+	for range 3 {
+		scale := p.u.scale
+		y := 128
+		for _, c := range []*widget{p.homeLan, p.homeNotices} {
+			h := c.need()
+			c.moveTo(y, h)
+			if h > 0 {
+				y += h + 6
+			}
+		}
+		p.homeThisPC.moveTo(y+2, 24)
+		y += 32
+		for _, r := range p.homeRows {
+			h := max(r.value.need(), 18)
+			r.name.moveTo(y, 18)
+			r.value.moveTo(y, h)
+			y += h + 4
+		}
+		p.homeDeps.moveTo(298, max(p.homeDeps.need(), 18))
+		p.roomFor(max(y, p.homeDeps.y+p.homeDeps.h+4))
+		if p.u.scale == scale {
+			return
+		}
+		// The window had to grow past the screen and draws everything
+		// smaller now: the words break elsewhere, so stack again.
+	}
+}
+
+// roomFor makes the tab pages at least h layout units tall, and the
+// window with them. The window never gets smaller again: it would jump
+// each time a notice comes or goes.
+func (p *panelUI) roomFor(h int) {
+	if len(p.pages) == 0 || h <= p.pages[0].h || !p.u.grow(h+pageTop+6) {
+		return
+	}
+	for _, pg := range p.pages {
+		pg.h = max(pg.h, h)
+	}
+	p.dash.h = max(p.dash.h, h+pageTop+6)
+	p.dash.place()
+	for _, pg := range p.pages {
+		pg.place()
+	}
 }
 
 func (p *panelUI) fillHome(s *window.State) {
@@ -449,6 +511,7 @@ func (p *panelUI) fillHome(s *window.State) {
 	p.homeEncoder.setText(s.EncoderText())
 	p.homeSound.setText(s.AudioText())
 	p.homeDeps.setText(s.DepsText())
+	p.layoutHome()
 }
 
 // ---- Internet ----

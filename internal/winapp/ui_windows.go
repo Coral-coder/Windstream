@@ -4,6 +4,8 @@ package winapp
 
 import (
 	"errors"
+	"math"
+	"strings"
 	"sync"
 	"syscall"
 	"unsafe"
@@ -57,6 +59,9 @@ var (
 	procSetClipboardData      = user32.NewProc("SetClipboardData")
 	procCloseClipboard        = user32.NewProc("CloseClipboard")
 	procGetWindowRect         = user32.NewProc("GetWindowRect")
+	procDrawTextW             = user32.NewProc("DrawTextW")
+	procMonitorFromWindow     = user32.NewProc("MonitorFromWindow")
+	procGetMonitorInfoW       = user32.NewProc("GetMonitorInfoW")
 
 	procCreateFontW      = gdi32.NewProc("CreateFontW")
 	procDeleteObject     = gdi32.NewProc("DeleteObject")
@@ -66,6 +71,8 @@ var (
 	procSetTextColor     = gdi32.NewProc("SetTextColor")
 	procGetDeviceCaps    = gdi32.NewProc("GetDeviceCaps")
 	procCreateSolidBrush = gdi32.NewProc("CreateSolidBrush")
+	procSelectObject     = gdi32.NewProc("SelectObject")
+	procTextExtentExW    = gdi32.NewProc("GetTextExtentExPointW")
 
 	procInitCommonControlsEx = comctl32.NewProc("InitCommonControlsEx")
 
@@ -88,6 +95,7 @@ const (
 	wmCtlColorBtn    = 0x0135
 	wmCtlColorStatic = 0x0138
 	wmDpiChanged     = 0x02E0
+	wmSize           = 0x0005
 	wmUser           = 0x0400
 	wmAppRun         = 0x8000 + 1 // WM_APP+1: run what ui.post queued
 	dmGetDefID       = wmUser     // which button Enter presses
@@ -159,6 +167,12 @@ const (
 	swpNoZOrder     = 0x0004
 	swpNoActivate   = 0x0010
 	swpNoMove       = 0x0002
+	swpNoSize       = 0x0001
+	swpNoCopyBits   = 0x0100
+	dtWordBreak     = 0x0010
+	dtExpandTabs    = 0x0040
+	dtCalcRect      = 0x0400
+	dtNoPrefix      = 0x0800
 	cfUnicodeText   = 13
 	gmemMoveable    = 0x0002
 	spiGetWorkArea  = 0x0030
@@ -271,6 +285,7 @@ const (
 // widget is one control (or a box holding controls).
 type widget struct {
 	ui         *ui
+	parent     *widget // the box it is in; nil for a whole screen
 	hwnd       uintptr
 	id         int
 	kind       widgetKind
@@ -278,6 +293,7 @@ type widget struct {
 	font       fontKind
 	color      uint32
 	text       string
+	drawn      string // kindLabel: text as the control shows it, overlong words broken
 	shown      bool
 	onClick    func()
 	onChange   func()
@@ -302,7 +318,13 @@ type ui struct {
 	// defaultID is the button Enter presses on the screen showing.
 	defaultID int
 	onTimer   func()
-	filling   bool // the window itself is changing fields: not the user's edit
+	// onScale runs after everything was drawn at a new size (the window
+	// moved to a screen with another scale): what was laid out by the
+	// size of its words is laid out again.
+	onScale func()
+	scaling bool
+	iconic  bool // minimized
+	filling bool // the window itself is changing fields: not the user's edit
 
 	mu    sync.Mutex
 	queue []func()
@@ -415,7 +437,118 @@ func (u *ui) fit(at *rect) {
 		for _, c := range u.all {
 			c.place()
 		}
+		if u.onScale != nil && !u.scaling {
+			u.scaling = true
+			u.onScale()
+			u.scaling = false
+		}
 	}
+}
+
+// grow makes the inside of the window h layout units tall if it is less,
+// leaving the window where it is (moved up if its bottom would fall off
+// the screen it is on). It reports whether the window is that tall now: a
+// minimized window is not sized (it would come back at its old size), so
+// ask again when it is back, which onScale does.
+func (u *ui) grow(h int) bool {
+	if h <= u.clientH {
+		return true
+	}
+	if r, _, _ := procIsIconic.Call(u.hwnd); r != 0 {
+		return false
+	}
+	u.clientH = h
+	var r rect
+	_, _, _ = procGetWindowRect.Call(u.hwnd, uintptr(unsafe.Pointer(&r)))
+	u.fit(&r)
+	_, _, _ = procGetWindowRect.Call(u.hwnd, uintptr(unsafe.Pointer(&r)))
+	mi := struct {
+		size          uint32
+		monitor, work rect
+		flags         uint32
+	}{}
+	mi.size = uint32(unsafe.Sizeof(mi))
+	m, _, _ := procMonitorFromWindow.Call(u.hwnd, 2 /* the nearest screen */)
+	if ok, _, _ := procGetMonitorInfoW.Call(m, uintptr(unsafe.Pointer(&mi))); m == 0 || ok == 0 {
+		return true
+	}
+	if over := r.bottom - mi.work.bottom; over > 0 && r.top > mi.work.top {
+		y := max(mi.work.top, r.top-over)
+		_, _, _ = procSetWindowPos.Call(u.hwnd, 0, uintptr(r.left), uintptr(y), 0, 0, swpNoZOrder|swpNoActivate|swpNoSize)
+	}
+	return true
+}
+
+// measuring runs fn with a drawing context that has font selected.
+func (u *ui) measuring(font fontKind, fn func(hdc uintptr)) {
+	hdc, _, _ := procGetDC.Call(u.hwnd)
+	if hdc == 0 {
+		return
+	}
+	old, _, _ := procSelectObject.Call(hdc, u.fonts[font])
+	fn(hdc)
+	_, _, _ = procSelectObject.Call(hdc, old)
+	_, _, _ = procReleaseDC.Call(u.hwnd, hdc)
+}
+
+// wrapped is text with every word that is wider than width pixels broken
+// over lines. A label only starts a new line between words and cuts off
+// the rest of a longer one: a web address or a file path in an error.
+func (u *ui) wrapped(text string, font fontKind, width int) string {
+	if width <= 0 || text == "" {
+		return text
+	}
+	space := func(r rune) bool { return r <= ' ' }
+	var b strings.Builder
+	broken := false
+	u.measuring(font, func(hdc uintptr) {
+		for rest := text; rest != ""; {
+			n := strings.IndexFunc(rest, func(r rune) bool { return !space(r) })
+			if n < 0 {
+				n = len(rest)
+			}
+			b.WriteString(rest[:n]) // spaces and line ends stay as they are
+			rest = rest[n:]
+			n = strings.IndexFunc(rest, space)
+			if n < 0 {
+				n = len(rest)
+			}
+			word := rest[:n]
+			rest = rest[n:]
+			units, err := windows.UTF16FromString(word)
+			if err != nil || len(units) < 2 {
+				b.WriteString(word)
+				continue
+			}
+			for units = units[:len(units)-1]; len(units) > 0; {
+				var fits int32
+				var size struct{ cx, cy int32 }
+				ok, _, _ := procTextExtentExW.Call(hdc, uintptr(unsafe.Pointer(&units[0])), uintptr(len(units)), uintptr(width),
+					uintptr(unsafe.Pointer(&fits)), 0, uintptr(unsafe.Pointer(&size)))
+				if ok == 0 || int(fits) >= len(units) {
+					b.WriteString(windows.UTF16ToString(units))
+					break
+				}
+				k := max(int(fits), 1)
+				if units[k-1] >= 0xD800 && units[k-1] < 0xDC00 {
+					// Never between the two halves of one character.
+					if k > 1 {
+						k--
+					} else {
+						k = 2
+					}
+				}
+				b.WriteString(windows.UTF16ToString(units[:k]))
+				b.WriteString("\r\n")
+				units = units[k:]
+				broken = true
+			}
+		}
+	})
+	if !broken {
+		return text
+	}
+	return b.String()
 }
 
 func (u *ui) px(v int) int { return int(float64(v)*u.scale + 0.5) }
@@ -557,6 +690,17 @@ func wndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 			u.fit((*rect)(ptr(lParam)))
 			return 0
 		}
+	case wmSize:
+		if hwnd == u.hwnd {
+			was := u.iconic
+			u.iconic = wParam == 1 // SIZE_MINIMIZED
+			if was && !u.iconic && u.onScale != nil && !u.scaling {
+				// Back from the taskbar: what could not grow meanwhile does now.
+				u.scaling = true
+				u.onScale()
+				u.scaling = false
+			}
+		}
 	case wmClose:
 		if hwnd == u.hwnd {
 			u.close()
@@ -610,10 +754,14 @@ func (u *ui) create(parent *widget, kind widgetKind, class, text string, style, 
 		u.nextID++
 		id = u.nextID
 	}
-	c := &widget{ui: u, id: id, kind: kind, x: x, y: y, w: w, h: h, font: font, text: text, shown: style&wsVisible != 0}
+	c := &widget{ui: u, parent: parent, id: id, kind: kind, x: x, y: y, w: w, h: h, font: font, text: text, shown: style&wsVisible != 0}
 	p := u.hwnd
 	if parent != nil {
 		p = parent.hwnd
+	}
+	if kind == kindLabel {
+		c.drawn = u.wrapped(text, font, u.px(w))
+		text = c.drawn
 	}
 	var hinst windows.Handle
 	_ = windows.GetModuleHandleEx(0, nil, &hinst)
@@ -635,6 +783,45 @@ func (c *widget) place() {
 	if c.kind != kindBox {
 		_, _, _ = procSendMessageW.Call(c.hwnd, wmSetFont, u.fonts[c.font], 1)
 	}
+	if c.kind == kindLabel {
+		// Words are another size now: an overlong one breaks elsewhere.
+		if drawn := u.wrapped(c.text, c.font, u.px(c.w)); drawn != c.drawn {
+			c.drawn = drawn
+			_, _, _ = procSetWindowTextW.Call(c.hwnd, uintptr(unsafe.Pointer(utf16(drawn))))
+		}
+	}
+}
+
+// need is the height in layout units a label needs to show all of its
+// words at its width (0 with no words).
+func (c *widget) need() int {
+	if c.kind != kindLabel || c.text == "" {
+		return 0
+	}
+	u := c.ui
+	var tall int32
+	u.measuring(c.font, func(hdc uintptr) {
+		rc := rect{right: int32(u.px(c.w))}
+		_, _, _ = procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(utf16(c.drawn))), ^uintptr(0), uintptr(unsafe.Pointer(&rc)),
+			dtCalcRect|dtWordBreak|dtExpandTabs|dtNoPrefix)
+		tall = rc.bottom
+	})
+	if tall <= 0 {
+		return max(c.h, 18) // could not measure: leave it be
+	}
+	return int(math.Ceil(float64(tall)/u.scale)) + 1
+}
+
+// moveTo puts the control at y, h tall (layout units), in its parent.
+func (c *widget) moveTo(y, h int) {
+	if c.y == y && c.h == h {
+		return
+	}
+	c.y, c.h = y, h
+	u := c.ui
+	_, _, _ = procSetWindowPos.Call(c.hwnd, 0, uintptr(u.px(c.x)), uintptr(u.px(c.y)), uintptr(u.px(c.w)), uintptr(u.px(c.h)),
+		swpNoZOrder|swpNoActivate|swpNoCopyBits)
+	_, _, _ = procInvalidateRect.Call(c.hwnd, 0, 1)
 }
 
 // box is an invisible area that holds one screen (or one tab) of controls,
@@ -736,6 +923,10 @@ func (c *widget) setText(s string) {
 		return
 	}
 	c.text = s
+	if c.kind == kindLabel {
+		c.drawn = c.ui.wrapped(s, c.font, c.ui.px(c.w))
+		s = c.drawn
+	}
 	was := c.ui.filling
 	c.ui.filling = true
 	_, _, _ = procSetWindowTextW.Call(c.hwnd, uintptr(unsafe.Pointer(utf16(s))))
