@@ -55,11 +55,15 @@ func PanelURL() string {
 const DefaultPanelURL = "http://127.0.0.1:47333/"
 
 // runningApp returns the version of the Windstream running on this PC, or
-// "". Versions with the Windstream window record it in the registry; older
-// ones answer on their browser dashboard.
+// "". A running Windstream publishes its version (see publishRunning);
+// 1.0.19 recorded it in the registry, which only works with administrator
+// rights; older versions answer on their browser dashboard.
 func runningApp() string {
 	if !residentRunning() {
 		return ""
+	}
+	if v := publishedVersion(); v != "" {
+		return v
 	}
 	if k, err := registry.OpenKey(registry.LOCAL_MACHINE, appRegKey, registry.QUERY_VALUE); err == nil {
 		v, _, verr := k.GetStringValue("RunningVersion")

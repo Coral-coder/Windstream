@@ -1,0 +1,192 @@
+package winapp
+
+import (
+	"encoding/json"
+	"io"
+	"log/slog"
+	"reflect"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/coral-coder/windstream/internal/auth"
+	"github.com/coral-coder/windstream/internal/control"
+)
+
+const modelPassword = "a-long-test-password"
+
+// modelBridge is the real control panel of a controller that is not
+// running, and the window's way of calling it.
+func modelBridge(t *testing.T) panelAPI {
+	t.Helper()
+	b, err := control.NewOfflineBridge(control.Options{DataDir: t.TempDir(), Dev: true, Version: "9.9.9",
+		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Logs: control.NewLogBuffer(50)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return func(method, path, body string) (control.BridgeResponse, error) {
+		return b.Call(control.BridgeRequest{Method: method, Path: path, Body: body}), nil
+	}
+}
+
+// First-run setup the way the window does it: username and password, then
+// a code from the authenticator, against the real handlers.
+func TestModelFirstRunSetup(t *testing.T) {
+	api := modelBridge(t)
+	var st panelState
+	if err := api.do("/api/state", nil, &st); err != nil {
+		t.Fatal(err)
+	}
+	if !st.SetupNeeded || st.LoggedIn {
+		t.Fatalf("a new install: setup needed %v, signed in %v", st.SetupNeeded, st.LoggedIn)
+	}
+	var acct newAccount
+	err := api.do("/api/setup/begin", map[string]string{"username": "tester", "password": "short"}, &acct)
+	if err == nil || !strings.Contains(err.Error(), "12 characters") {
+		t.Fatalf("a short password: %v", err)
+	}
+	if err := api.do("/api/setup/begin", map[string]string{"username": "tester", "password": modelPassword}, &acct); err != nil {
+		t.Fatal(err)
+	}
+	if acct.Token == "" || len(acct.Secret) != 32 || !strings.HasPrefix(acct.OTPAuth, "otpauth://totp/") {
+		t.Fatalf("new account answer lacks a token, key or authenticator link")
+	}
+	if qr, err := qrModules(acct.OTPAuth); err != nil || len(qr) < 21 || len(qr[0]) != len(qr) {
+		t.Fatalf("QR code: %d modules, %v", len(qr), err)
+	}
+	if s := groupSecret(acct.Secret); strings.ReplaceAll(s, " ", "") != acct.Secret || !strings.Contains(s, " ") {
+		t.Errorf("key shown as %d characters in groups", len(s))
+	}
+	// Not an account until the code is confirmed.
+	if err := api.do("/api/state", nil, &st); err != nil || !st.SetupNeeded {
+		t.Fatalf("before the code: setup needed %v, %v", st.SetupNeeded, err)
+	}
+	if err := api.do("/api/setup/finish", map[string]string{"token": acct.Token, "code": "000000x"}, nil); err == nil {
+		t.Fatal("a wrong code was accepted")
+	}
+	code, err := auth.TOTPCode(acct.Secret, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := api.do("/api/setup/finish", map[string]string{"token": acct.Token, "code": code}, nil); err != nil {
+		t.Fatal(err)
+	}
+	st = panelState{}
+	if err := api.do("/api/state", nil, &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.SetupNeeded || !st.LoggedIn || st.User != "tester" || len(st.Users) != 1 || !st.Users[0].TOTP {
+		t.Fatalf("after setup: setup needed %v, signed in %v as %q, accounts %+v", st.SetupNeeded, st.LoggedIn, st.User, st.Users)
+	}
+	if st.Settings == nil || st.Version != "9.9.9" {
+		t.Fatalf("signed-in state lacks settings or version %q", st.Version)
+	}
+	if got := st.userLine(st.Users[0]); got != "tester (you)" {
+		t.Errorf("account line %q", got)
+	}
+	// Sign out, then back in with the password.
+	if err := api.do("/api/logout", struct{}{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := api.do("/api/login", map[string]string{"username": "tester", "password": "not the password"}, nil); err == nil {
+		t.Fatal("a wrong password signed in")
+	}
+	if err := api.do("/api/login", map[string]string{"username": "tester", "password": modelPassword}, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Every field the window reads is one the server sends under that name.
+func TestModelMatchesServerState(t *testing.T) {
+	api := modelBridge(t)
+	var acct newAccount
+	if err := api.do("/api/setup/begin", map[string]string{"username": "tester", "password": modelPassword}, &acct); err != nil {
+		t.Fatal(err)
+	}
+	code, _ := auth.TOTPCode(acct.Secret, time.Now())
+	if err := api.do("/api/setup/finish", map[string]string{"token": acct.Token, "code": code}, nil); err != nil {
+		t.Fatal(err)
+	}
+	r, err := api("GET", "/api/state", "")
+	if err != nil || r.Status != 200 {
+		t.Fatalf("state: %v %d", err, r.Status)
+	}
+	var real map[string]any
+	if err := json.Unmarshal([]byte(r.Body), &real); err != nil {
+		t.Fatal(err)
+	}
+	var missing []string
+	var check func(path string, typ reflect.Type, have map[string]any)
+	check = func(path string, typ reflect.Type, have map[string]any) {
+		for i := 0; i < typ.NumField(); i++ {
+			f := typ.Field(i)
+			name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+			if name == "" || name == "-" {
+				continue
+			}
+			v, ok := have[name]
+			if !ok {
+				missing = append(missing, path+name)
+				continue
+			}
+			ft := f.Type
+			if ft.Kind() == reflect.Pointer {
+				ft = ft.Elem()
+			}
+			if sub, isObj := v.(map[string]any); isObj && ft.Kind() == reflect.Struct && ft != reflect.TypeOf(time.Time{}) {
+				check(path+name+".", ft, sub)
+			}
+		}
+	}
+	check("", reflect.TypeOf(panelState{}), real)
+	sort.Strings(missing)
+	// Sent only when there is something to say.
+	sometimes := map[string]bool{}
+	for _, name := range optionalStateFields {
+		sometimes[name] = true
+	}
+	for _, name := range missing {
+		if !sometimes[name] {
+			t.Errorf("the window reads %q, which the server's state does not have", name)
+		}
+	}
+}
+
+func TestModelTexts(t *testing.T) {
+	s := &panelState{User: "Ana", Users: []panelUser{{Name: "Ana", TOTP: true}, {Name: "Bo"}}}
+	if got := s.userLine(s.Users[1]); !strings.Contains(got, "Bo") || !strings.Contains(got, "no 2-step code") {
+		t.Errorf("an account without a code reads %q", got)
+	}
+	if s.linkText() == "" {
+		t.Error("no text while the link is being worked out")
+	}
+	s.Link = "https://example.invalid/"
+	if got := s.linkText(); got != s.Link {
+		t.Errorf("link reads %q", got)
+	}
+	if got := withChoice([]choice{{"a", "A"}}, "zz"); len(got) != 2 || got[1].value != "zz" {
+		t.Errorf("a value outside the list is dropped: %v", got)
+	}
+	if got := withChoice([]choice{{"a", "A"}}, "a"); len(got) != 1 {
+		t.Errorf("a listed value is added twice: %v", got)
+	}
+	if !isHomeIP("192.168.1.20") || isHomeIP("8.8.8.8") {
+		t.Error("home addresses are told apart wrongly")
+	}
+	u := panelUpdate{Supported: true, Current: "1.0.0", Latest: "1.0.1", Available: true}
+	if got := u.line(); !strings.Contains(got, "1.0.1") {
+		t.Errorf("update line %q", got)
+	}
+	if !(panelUpdate{State: "downloading"}).busy() || (panelUpdate{}).busy() {
+		t.Error("update busy state is wrong")
+	}
+}
+
+// optionalStateFields are sent by the server only when they apply (their
+// tags there say omitempty or omitzero).
+var optionalStateFields = []string{
+	"network.public_check_detail", "network.public_check_foreign", "network.seen_from_outside",
+	"stream.audio_notice", "stream.error", "stream.stats.audio_error", "stream.stats.error",
+	"update.checked", "update.error", "update.latest", "update.progress", "update.state",
+}
