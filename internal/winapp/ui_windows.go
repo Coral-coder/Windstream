@@ -73,6 +73,7 @@ var (
 	procCreateSolidBrush = gdi32.NewProc("CreateSolidBrush")
 	procSelectObject     = gdi32.NewProc("SelectObject")
 	procTextExtentExW    = gdi32.NewProc("GetTextExtentExPointW")
+	procTextExtentW      = gdi32.NewProc("GetTextExtentPoint32W")
 
 	procInitCommonControlsEx = comctl32.NewProc("InitCommonControlsEx")
 
@@ -109,6 +110,7 @@ const (
 	wsMinimizeBox  = 0x00020000
 	wsTabStop      = 0x00010000
 	wsVScroll      = 0x00200000
+	wsHScroll      = 0x00100000
 	wsExClientEdge = 0x00000200
 	wsExCtlParent  = 0x00010000
 
@@ -154,6 +156,7 @@ const (
 	lbResetContent  = 0x0184
 	lbSetCurSel     = 0x0186
 	lbGetCurSel     = 0x0188
+	lbSetHorzExtent = 0x0194
 	tcmInsertItemW  = 0x133E
 	tcmGetCurSel    = 0x130B
 	tcmSetCurSel    = 0x130C
@@ -783,6 +786,7 @@ func (c *widget) place() {
 	if c.kind != kindBox {
 		_, _, _ = procSendMessageW.Call(c.hwnd, wmSetFont, u.fonts[c.font], 1)
 	}
+	c.spread() // a list's rows are another width now
 	if c.kind == kindLabel {
 		// Words are another size now: an overlong one breaks elsewhere.
 		if drawn := u.wrapped(c.text, c.font, u.px(c.w)); drawn != c.drawn {
@@ -860,6 +864,13 @@ func (u *ui) logView(parent *widget, x, y, w, h int) *widget {
 	return u.create(parent, kindEdit, "EDIT", "", wsVisible|wsTabStop|wsVScroll|esMultiline|esAutoVScroll|esReadOnly, wsExClientEdge, 0, x, y, w, h, fontMono)
 }
 
+// textView is a scrolling read-only text area in the window's own font,
+// for entries that can be longer than it is wide: they go on over the
+// next line (a list would cut them off at its edge).
+func (u *ui) textView(parent *widget, x, y, w, h int) *widget {
+	return u.create(parent, kindEdit, "EDIT", "", wsVisible|wsTabStop|wsVScroll|esMultiline|esAutoVScroll|esReadOnly, wsExClientEdge, 0, x, y, w, h, fontBody)
+}
+
 func (u *ui) button(parent *widget, id, x, y, w, h int, text string, onClick func()) *widget {
 	c := u.create(parent, kindButton, "BUTTON", text, wsVisible|wsTabStop, 0, id, x, y, w, h, fontBody)
 	c.onClick = onClick
@@ -886,7 +897,9 @@ func (u *ui) combo(parent *widget, x, y, w, h int) *widget {
 }
 
 func (u *ui) list(parent *widget, x, y, w, h int) *widget {
-	return u.create(parent, kindList, "LISTBOX", "", wsVisible|wsTabStop|wsVScroll|lbsNotify|lbsNoIntegral, wsExClientEdge, 0, x, y, w, h, fontBody)
+	// (The bar to scroll sideways only shows when spread finds a row that
+	// is wider than the list.)
+	return u.create(parent, kindList, "LISTBOX", "", wsVisible|wsTabStop|wsVScroll|wsHScroll|lbsNotify|lbsNoIntegral, wsExClientEdge, 0, x, y, w, h, fontBody)
 }
 
 func (u *ui) slider(parent *widget, x, y, w, h, lo, hi int) *widget {
@@ -959,6 +972,22 @@ func (c *widget) setLog(s string) {
 	if atEnd {
 		first, _, _ = procSendMessageW.Call(c.hwnd, emGetLineCount, 0, 0)
 	}
+	_, _, _ = procSendMessageW.Call(c.hwnd, emLineScroll, 0, first)
+}
+
+// setEntries replaces what a text view shows, one entry to a line (longer
+// ones go on over the next), leaving it where the user scrolled to.
+func (c *widget) setEntries(entries []string) {
+	s := strings.Join(entries, "\r\n")
+	if c.text == s {
+		return
+	}
+	first, _, _ := procSendMessageW.Call(c.hwnd, emGetFirstLine, 0, 0)
+	c.text = s
+	was := c.ui.filling
+	c.ui.filling = true
+	_, _, _ = procSetWindowTextW.Call(c.hwnd, uintptr(unsafe.Pointer(utf16(s))))
+	c.ui.filling = was
 	_, _, _ = procSendMessageW.Call(c.hwnd, emLineScroll, 0, first)
 }
 
@@ -1098,6 +1127,34 @@ func (c *widget) setLines(lines []string) {
 	if sel >= 0 && sel < len(lines) {
 		_, _, _ = procSendMessageW.Call(c.hwnd, lbSetCurSel, uintptr(sel), 0)
 	}
+	c.spread()
+}
+
+// spread tells a list box how wide its widest row is, so that a row that
+// is wider than the list can be scrolled to instead of being cut off at
+// the edge (the list shows the bar for it by itself, only then).
+func (c *widget) spread() {
+	if c.kind != kindList {
+		return
+	}
+	u := c.ui
+	widest := 0
+	u.measuring(c.font, func(hdc uintptr) {
+		for _, l := range strings.Split(c.lines, "\n") {
+			units, err := windows.UTF16FromString(l)
+			if err != nil || len(units) < 2 {
+				continue
+			}
+			var size struct{ cx, cy int32 }
+			if ok, _, _ := procTextExtentW.Call(hdc, uintptr(unsafe.Pointer(&units[0])), uintptr(len(units)-1), uintptr(unsafe.Pointer(&size))); ok != 0 {
+				widest = max(widest, int(size.cx))
+			}
+		}
+	})
+	if widest > 0 {
+		widest += u.px(8) // the gap a list leaves before and after its words
+	}
+	_, _, _ = procSendMessageW.Call(c.hwnd, lbSetHorzExtent, uintptr(widest), 0)
 }
 
 // selected is the selected row of a list box or tab strip, or -1.

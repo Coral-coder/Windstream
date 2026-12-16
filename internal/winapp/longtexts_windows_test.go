@@ -17,6 +17,7 @@ import (
 	"github.com/coral-coder/windstream/internal/control"
 	"github.com/coral-coder/windstream/internal/deps"
 	"github.com/coral-coder/windstream/internal/window"
+	"golang.org/x/sys/windows"
 )
 
 // cramped lists what does not fit on the screen showing: the labels whose
@@ -38,6 +39,25 @@ func cramped(u *ui) []string {
 		// (A drop-down list's height is that of its list when it drops.)
 		if c.kind != kindCombo && (c.x < 0 || c.y < 0 || c.x+c.w > pw || c.y+c.h > ph) {
 			out = append(out, fmt.Sprintf("a control with %q at %d,%d (%d by %d) reaches outside its %d by %d area", c.text, c.x, c.y, c.w, c.h, pw, ph))
+		}
+		if c.kind == kindList {
+			// A row wider than the list has to be one that can be scrolled to.
+			var inside rect
+			_, _, _ = procGetClientRect.Call(c.hwnd, uintptr(unsafe.Pointer(&inside)))
+			reach, _, _ := procSendMessageW.Call(c.hwnd, 0x0193 /* LB_GETHORIZONTALEXTENT */, 0, 0)
+			old, _, _ := procSelectObject.Call(hdc, u.fonts[c.font])
+			for _, row := range strings.Split(c.lines, "\n") {
+				units, err := windows.UTF16FromString(row)
+				if err != nil || len(units) < 2 {
+					continue
+				}
+				var size struct{ cx, cy int32 }
+				_, _, _ = procTextExtentW.Call(hdc, uintptr(unsafe.Pointer(&units[0])), uintptr(len(units)-1), uintptr(unsafe.Pointer(&size)))
+				if size.cx+2 > inside.right && int(size.cx) > int(reach) {
+					out = append(out, fmt.Sprintf("the list row %q is %d pixels wide in a list %d wide that cannot scroll to the rest", row, size.cx, inside.right))
+				}
+			}
+			_, _, _ = procSelectObject.Call(hdc, old)
 		}
 		if c.kind != kindLabel || c.text == "" {
 			continue
@@ -175,49 +195,69 @@ func TestPanelWindowShowsControlPanelLongTexts(t *testing.T) {
 	// the way the server cuts it.
 	noHost := `Get "` + deps.FFmpeg.URL + `": dial tcp: lookup github.com: no such host`
 
+	// A sign-in from outside is longer than its box is wide: all of it has
+	// to be there, carried over to a second line. And an account with the
+	// widest name there can be has to be one the list can scroll to.
+	const wideName = "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW"
+	signInsWhole := func() []string {
+		var bad []string
+		const from = `Wrong password or code for "a-second-person-with-a-long-name" (12 times) from 2001:0db8:85a3:0000:0000:8a2e:0370:7334`
+		if !strings.Contains(win.signIns.text, from) {
+			bad = append(bad, fmt.Sprintf("the sign-ins say %q, not %q", win.signIns.text, from))
+		}
+		if lines, _, _ := procSendMessageW.Call(win.signIns.hwnd, emGetLineCount, 0, 0); lines < 3 {
+			bad = append(bad, fmt.Sprintf("2 sign-ins, one of them long, are on %d lines: the long one is not carried over", lines))
+		}
+		if !strings.Contains(win.accList.lines, wideName+" ") {
+			bad = append(bad, fmt.Sprintf("the accounts are %q, without %s", win.accList.lines, wideName))
+		}
+		return bad
+	}
+
 	// Each case names words that have to be in the window once it shows,
 	// so that a case that never reached the window cannot pass.
 	cases := []struct {
 		name  string
-		grows bool  // more than the window holds at its usual size
-		away  bool  // it comes while the window is minimized
-		tabs  []int // the tabs to keep a picture of
+		grows bool            // more than the window holds at its usual size
+		away  bool            // it comes while the window is minimized
+		also  func() []string // what else is wrong, asked on the window's thread
+		tabs  []int           // the tabs to keep a picture of
 		tweak func(*window.State)
 		says  func() (where *widget, words string)
 	}{
-		{"a link that fails from outside, after a crash", false, false, []int{0}, func(s *window.State) {
+		{"a link that fails from outside, after a crash", false, false, nil, []int{0}, func(s *window.State) {
 			s.Link = lan
 			s.Network = network(window.Net{UPnP: "error", PublicCheck: "failed", Forward: forwards,
 				PublicCheckDetail: "could not connect (connection refused): the port is not forwarded to this PC, or the router cannot reach its own public address from inside your home"})
 			s.LastCrash = crash
 		}, func() (*widget, string) { return win.homeNotices, "on the Help tab to send the details." }},
-		{"the router answers instead, ports opened", false, false, []int{0}, func(s *window.State) {
+		{"the router answers instead, ports opened", false, false, nil, []int{0}, func(s *window.State) {
 			s.Link = pub
 			s.Network = network(window.Net{UPnP: "mapped", PublicCheck: "failed", PublicCheckForeign: true, Forward: forwards, SeenFromOutside: true})
 		}, func() (*widget, string) { return win.homeNotices, "try it on your phone with Wi-Fi off." }},
-		{"the router answers instead", false, false, []int{0, 1}, func(s *window.State) {
+		{"the router answers instead", false, false, nil, []int{0, 1}, func(s *window.State) {
 			s.Link = pub
 			s.Network = network(window.Net{UPnP: "unavailable", PublicCheck: "failed", PublicCheckForeign: true, Forward: forwards})
 		}, func() (*widget, string) { return win.homeNotices, "Windstream re-checks every few minutes." }},
-		{"the router cannot loop back", false, false, []int{0, 1}, func(s *window.State) {
+		{"the router cannot loop back", false, false, nil, []int{0, 1}, func(s *window.State) {
 			s.Link = pub
 			s.Network = network(window.Net{UPnP: "mapped", PublicCheck: "failed", Forward: forwards})
 		}, func() (*widget, string) { return win.homeNotices, "At home, use " + lan + "." }},
-		{"a shared public address", false, false, []int{0}, func(s *window.State) {
+		{"a shared public address", false, false, nil, []int{0}, func(s *window.State) {
 			s.Link = lan
 			s.Network = network(window.Net{UPnP: "unavailable", CGNAT: true, Forward: forwards})
 			s.Network.Hostname, s.Network.PublicURL = "", ""
 		}, func() (*widget, string) { return win.homeNotices, "ask your ISP for a public IP." }},
-		{"an update that installs by itself", false, false, []int{4}, func(s *window.State) {
+		{"an update that installs by itself", false, false, nil, []int{4}, func(s *window.State) {
 			s.Update = update(window.Update{Available: true, Unattended: true, Auto: true})
 		}, func() (*widget, string) { return win.updLine, "viewers reconnect by themselves." }},
-		{"an update downloading", false, false, []int{4}, func(s *window.State) {
+		{"an update downloading", false, false, nil, []int{4}, func(s *window.State) {
 			s.Update = update(window.Update{Available: true, Unattended: true, Auto: true, State: "downloading", Progress: 45})
 		}, func() (*widget, string) { return win.updLine, "Downloading Windstream 1.0.22… 45%" }},
-		{"an update installing", false, false, []int{4}, func(s *window.State) {
+		{"an update installing", false, false, nil, []int{4}, func(s *window.State) {
 			s.Update = update(window.Update{Available: true, Unattended: true, State: "installing"})
 		}, func() (*widget, string) { return win.updLine, "this window comes back by itself." }},
-		{"everything at once", true, true, []int{0, 1, 3, 4}, func(s *window.State) {
+		{"everything at once", true, true, signInsWhole, []int{0, 1, 3, 4}, func(s *window.State) {
 			s.Deps = []window.Dep{
 				{ID: "ffmpeg", Name: deps.FFmpeg.Name, State: "error", Detail: "download failed (" + noHost[:120] + "…); retrying in 5m0s"},
 				{ID: "vdd", Name: "Virtual Display Driver 25.7.23", State: "installing", Detail: "installing driver"},
@@ -232,20 +272,20 @@ func TestPanelWindowShowsControlPanelLongTexts(t *testing.T) {
 			s.Stream.Stats.AudioError = "no device"
 			s.Update = update(window.Update{Available: true,
 				Error: `download failed: Get "https://github.com/Coral-coder/Windstream/releases/download/v1.0.22/Windstream.exe": dial tcp: lookup github.com: no such host`})
-			s.Users = []window.User{{Name: "tester", TOTP: true}, {Name: "a-second-person-with-a-long-name", TOTP: false}}
+			s.Users = []window.User{{Name: "tester", TOTP: true}, {Name: "a-second-person-with-a-long-name", TOTP: false}, {Name: wideName, TOTP: false}}
 			s.SignIns = []window.SignIn{
 				{Time: time.Now(), User: "a-second-person-with-a-long-name", IP: "2001:0db8:85a3:0000:0000:8a2e:0370:7334", Result: "bad", Count: 12},
 				{Time: time.Now(), User: "tester", IP: "192.168.100.200", Result: "ok"},
 			}
 		}, func() (*widget, string) { return win.homeNotices, "config.json.broken-20261216-010203." }},
-		{"a crash with the longest summary kept", true, false, []int{0}, func(s *window.State) {
+		{"a crash with the longest summary kept", true, false, nil, []int{0}, func(s *window.State) {
 			s.Link = lan
 			s.Network = network(window.Net{UPnP: "error", PublicCheck: "failed", Forward: forwards,
 				PublicCheckDetail: "could not connect (connection refused): the port is not forwarded to this PC, or the router cannot reach its own public address from inside your home"})
 			s.LastCrash = "Dec 16 01:02:03: " + longCrash
 			s.HTTPSError = "listen tcp :65535: bind: An attempt was made to access a socket in a way forbidden by its access permissions."
 		}, func() (*widget, string) { return win.homeNotices, longCrash[250:] + "). Use" }},
-		{"far more than the server ever says", true, false, []int{0}, func(s *window.State) {
+		{"far more than the server ever says", true, false, nil, []int{0}, func(s *window.State) {
 			s.Link = lan
 			s.ConfigNotice = strings.Repeat("The settings file had a problem and this notice goes on for much longer than a real one. ", 18) + "It ends here."
 		}, func() (*widget, string) { return win.homeNotices, "It ends here." }},
@@ -290,6 +330,13 @@ func TestPanelWindowShowsControlPanelLongTexts(t *testing.T) {
 			on(func() { said = where.text })
 			if !strings.Contains(said, words) {
 				t.Errorf("%s: the window says %q where it should say %q", c.name, said, words)
+			}
+			if c.also != nil {
+				var bad []string
+				on(func() { bad = c.also() })
+				for _, b := range bad {
+					t.Errorf("%s: %s", c.name, b)
+				}
 			}
 			var tall int
 			var scale float64

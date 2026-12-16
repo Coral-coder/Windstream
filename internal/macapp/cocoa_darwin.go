@@ -132,6 +132,7 @@ type widget struct {
 	values     []string // kindCombo: what each entry saves
 	lines      string   // kindCombo, kindList: what is shown, to skip needless refills
 	rows       []string // kindList
+	col        objc.ID  // kindList: its one column
 	max        int      // kindEdit: most characters (0: no limit)
 	digits     bool     // kindEdit: digits only
 }
@@ -719,6 +720,18 @@ func (u *ui) logView(parent *widget, x, y, w, h int) *widget {
 	return c
 }
 
+// textView is a scrolling read-only area of entries, one to a line, that
+// breaks an entry longer than it is wide over lines: for entries a list
+// would cut off with "…".
+func (u *ui) textView(parent *widget, x, y, w, h int) *widget {
+	c := u.logView(parent, x, y, w, h)
+	c.ctl.Send(sel("setFont:"), u.fonts[fontBody])
+	c.ctl.Send(sel("setHorizontallyResizable:"), false)
+	c.ctl.Send(sel("textContainer")).Send(sel("setWidthTracksTextView:"), true)
+	c.view.Send(sel("setHasHorizontalScroller:"), false)
+	return c
+}
+
 func (u *ui) button(parent *widget, id, x, y, w, h int, text string, onClick func()) *widget {
 	c := &widget{kind: kindButton, x: x, y: y, w: w, h: h, text: text, onClick: onClick, natural: 32}
 	c.view = cls("NSButton").Send(sel("buttonWithTitle:target:action:"), nsString(text), helper, sel("clicked:"))
@@ -753,9 +766,13 @@ func (u *ui) list(parent *widget, x, y, w, h int) *widget {
 	c.view.Send(sel("setBorderType:"), 1 /* line */)
 	c.ctl = cls("NSTableView").Send(sel("alloc")).Send(sel("initWithFrame:"), frame)
 	col := cls("NSTableColumn").Send(sel("alloc")).Send(sel("initWithIdentifier:"), nsString("line"))
+	col.Send(sel("setMaxWidth:"), float64(100000))
 	col.Send(sel("setWidth:"), px(w)-24)
 	col.Send(sel("setEditable:"), false)
+	c.col = col
 	c.ctl.Send(sel("addTableColumn:"), col)
+	// spread sets the column's width; the table must not set it back.
+	c.ctl.Send(sel("setColumnAutoresizingStyle:"), 0 /* none */)
 	c.ctl.Send(sel("setHeaderView:"), objc.ID(0))
 	c.ctl.Send(sel("setAllowsMultipleSelection:"), false)
 	c.ctl.Send(sel("setAllowsEmptySelection:"), true)
@@ -952,6 +969,16 @@ func choiceLabels(list []window.Choice) string {
 	return s
 }
 
+// setEntries fills a text view with entries, one to a line.
+func (c *widget) setEntries(entries []string) {
+	s := strings.Join(entries, "\n")
+	if c.text == s {
+		return
+	}
+	c.text = s
+	c.ctl.Send(sel("setString:"), nsString(s))
+}
+
 // choice is what the selected entry of a drop-down list saves.
 func (c *widget) choice() string {
 	if i := objc.Send[int](c.view, sel("indexOfSelectedItem")); i >= 0 && i < len(c.values) {
@@ -976,10 +1003,47 @@ func (c *widget) setLines(lines []string) {
 	row := c.selected()
 	c.rows = append([]string(nil), lines...)
 	c.ctl.Send(sel("reloadData"))
+	c.spread()
 	if row >= 0 && row < len(lines) {
 		c.selectRow(row)
 	} else {
 		c.ctl.Send(sel("deselectAll:"), objc.ID(0))
+	}
+}
+
+// rowWidth is how many points across a list's row needs to show whole.
+func (c *widget) rowWidth(row int) float64 {
+	cell := c.ctl.Send(sel("preparedCellAtColumn:row:"), 0, row)
+	if cell == 0 {
+		return 0
+	}
+	return objc.Send[nsSize](cell, sel("cellSize")).W
+}
+
+// spread makes a list's column as wide as its longest row when a row is
+// wider than the list shows. Such a row would end in "…" with the rest
+// out of reach; this way the list scrolls sideways to it, and only then.
+func (c *widget) spread() {
+	if c.kind != kindList {
+		return
+	}
+	fits := px(c.w) - 24
+	width, scrolls := fits, false
+	seen := objc.Send[nsRect](c.view, sel("documentVisibleRect")).W
+	for row := range c.rows {
+		need := math.Ceil(c.rowWidth(row))
+		from := objc.Send[nsRect](c.ctl, sel("frameOfCellAtColumn:row:"), 0, row).X
+		if need > fits || from+need > seen {
+			scrolls = true
+		}
+		width = max(width, need+4)
+	}
+	if !scrolls {
+		width = fits
+	}
+	c.view.Send(sel("setHasHorizontalScroller:"), scrolls)
+	if width != objc.Send[float64](c.col, sel("width")) {
+		c.col.Send(sel("setWidth:"), width)
 	}
 }
 
@@ -1137,6 +1201,22 @@ func (c *widget) overflow() (wide, tall float64) {
 	case kindButton, kindCheck, kindTabs:
 		need := objc.Send[nsSize](c.view.Send(sel("cell")), sel("cellSize"))
 		return need.W - px(c.w), 0
+	case kindList:
+		// A row wider than its place in the table ends in "…". A row
+		// that ends past what the list shows is only fine when the list
+		// can scroll sideways as far as the row goes.
+		table := objc.Send[nsRect](c.ctl, sel("frame"))
+		seen := objc.Send[nsRect](c.view, sel("documentVisibleRect"))
+		scrolls := objc.Send[bool](c.view, sel("hasHorizontalScroller"))
+		for row := range c.rows {
+			place := objc.Send[nsRect](c.ctl, sel("frameOfCellAtColumn:row:"), 0, row)
+			need := c.rowWidth(row)
+			wide = max(wide, need-place.W)
+			if end := place.X + need; end > seen.W+1 && !(scrolls && table.W+1 >= end) {
+				wide = max(wide, end-seen.W)
+			}
+		}
+		return wide, 0
 	}
 	return 0, 0
 }

@@ -4,10 +4,13 @@ package macapp
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/ebitengine/purego/objc"
 
 	"github.com/coral-coder/windstream/internal/auth"
 	"github.com/coral-coder/windstream/internal/control"
@@ -109,20 +112,59 @@ func TestWindowLongestTexts(t *testing.T) {
 		return up
 	}
 
+	// As wide as a username gets: the most letters, of the widest letter.
+	const wideName = "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW"
+	// What the Accounts tab has to show whole however long it is: who
+	// failed to sign in and from where, and the widest username.
+	accountsWhole := func() []string {
+		var bad []string
+		const line = `Wrong password or code for "a-second-person-with-a-long-name" (12 times) from 2001:0db8:85a3:0000:0000:8a2e:0370:7334`
+		if !strings.Contains(win.signIns.text, line) {
+			bad = append(bad, fmt.Sprintf("Recent sign-ins says %q, not all of %q", win.signIns.text, line))
+		}
+		// A sign-in longer than the box is across goes on to the next
+		// line: the text is no wider than what shows of it.
+		text := objc.Send[nsRect](win.signIns.ctl, sel("frame"))
+		shows := objc.Send[nsRect](win.signIns.view, sel("documentVisibleRect"))
+		if text.W > shows.W+1 || objc.Send[bool](win.signIns.ctl, sel("isHorizontallyResizable")) ||
+			!objc.Send[bool](win.signIns.ctl.Send(sel("textContainer")), sel("widthTracksTextView")) {
+			bad = append(bad, fmt.Sprintf("Recent sign-ins is %.0f points across where %.0f show, so a long sign-in runs off the side", text.W, shows.W))
+		}
+		if !strings.Contains(win.accList.lines, wideName+" ") {
+			bad = append(bad, fmt.Sprintf("the accounts list says %q, without %q", win.accList.lines, wideName))
+		}
+		// The widest username is wider than the list, and the list
+		// scrolls sideways to the end of it.
+		list := win.accList
+		table := objc.Send[nsRect](list.ctl, sel("frame"))
+		shows = objc.Send[nsRect](list.view, sel("documentVisibleRect"))
+		if table.W <= shows.W+1 {
+			bad = append(bad, fmt.Sprintf("the accounts list is %.0f points across and shows %.0f: the widest username never had to scroll", table.W, shows.W))
+		}
+		list.ctl.Send(sel("scrollPoint:"), nsPoint{table.W, 0})
+		there := objc.Send[nsRect](list.view, sel("documentVisibleRect"))
+		if there.X+there.W < table.W-1 {
+			bad = append(bad, fmt.Sprintf("the accounts list scrolls sideways to %.0f of %.0f points, short of the end of the widest username", there.X+there.W, table.W))
+		}
+		list.ctl.Send(sel("scrollPoint:"), nsPoint{0, 0})
+		return bad
+	}
+
 	// Each case names words that have to be in the window once it shows,
 	// so that a case that never reached the window cannot pass.
 	cases := []struct {
 		name  string
-		tabs  []int // the tabs to keep a picture of
+		also  func() []string // more to check with the Accounts tab showing
+		tabs  []int           // the tabs to keep a picture of
 		tweak func(*window.State)
 		says  func() (where *widget, words string)
 	}{
-		{"a new Mac", []int{0}, func(s *window.State) {
+		{"a new Mac", nil, []int{0}, func(s *window.State) {
 			noLoopback(s)
 			s.Link = lan
 			s.Network = window.Net{}
 		}, func() (*widget, string) { return win.homeSound, "choose it as the Mac's output." }},
-		{"everything at once", []int{0, 1, 3, 4}, func(s *window.State) {
+		{"everything at once", accountsWhole, []int{0, 1, 3, 4}, func(s *window.State) {
 			noLoopback(s)
 			s.Deps[0] = window.Dep{ID: "ffmpeg", Name: "Video & audio encoder", State: "error",
 				Detail: `download failed: Get "https://evermeet.cx/ffmpeg/getrelease/zip": dial tcp: lookup evermeet.cx: no such host`}
@@ -133,40 +175,40 @@ func TestWindowLongestTexts(t *testing.T) {
 			s.HTTPSError = "listen tcp :65535: bind: address already in use"
 			s.Update = update(window.Update{Available: true,
 				Error: "this update is signed with a different certificate, so macOS will ask for Screen Recording and Accessibility again: install it with Update now while you're at the Mac"})
-			s.Users = []window.User{{Name: "tester", TOTP: true}, {Name: "a-second-person-with-a-long-name", TOTP: false}}
+			s.Users = []window.User{{Name: "tester", TOTP: true}, {Name: "a-second-person-with-a-long-name", TOTP: false}, {Name: wideName, TOTP: false}}
 			s.SignIns = []window.SignIn{
 				{Time: time.Now(), User: "a-second-person-with-a-long-name", IP: "2001:0db8:85a3:0000:0000:8a2e:0370:7334", Result: "bad", Count: 12},
 				{Time: time.Now(), User: "tester", IP: "192.168.100.200", Result: "ok"},
 			}
 		}, func() (*widget, string) { return win.homeNotices, "config.json.broken-20261216-010203." }},
-		{"the router answers instead, ports opened", []int{0}, func(s *window.State) {
+		{"the router answers instead, ports opened", nil, []int{0}, func(s *window.State) {
 			noLoopback(s)
 			s.Link = pub
 			s.Network = network(window.Net{UPnP: "mapped", PublicCheck: "failed", PublicCheckForeign: true, Forward: forwards, SeenFromOutside: true})
 		}, func() (*widget, string) { return win.homeNotices, "try it on your phone with Wi-Fi off." }},
-		{"the router answers instead", []int{0, 1}, func(s *window.State) {
+		{"the router answers instead", nil, []int{0, 1}, func(s *window.State) {
 			noLoopback(s)
 			s.Link = pub
 			s.Network = network(window.Net{UPnP: "unavailable", PublicCheck: "failed", PublicCheckForeign: true, Forward: forwards})
 		}, func() (*widget, string) { return win.homeNotices, "Windstream re-checks every few minutes." }},
-		{"the router cannot loop back", []int{0, 1}, func(s *window.State) {
+		{"the router cannot loop back", nil, []int{0, 1}, func(s *window.State) {
 			noLoopback(s)
 			s.Link = pub
 			s.Network = network(window.Net{UPnP: "mapped", PublicCheck: "failed", Forward: forwards})
 		}, func() (*widget, string) { return win.homeNotices, "At home, use " + lan + "." }},
-		{"a shared public address", []int{0}, func(s *window.State) {
+		{"a shared public address", nil, []int{0}, func(s *window.State) {
 			noLoopback(s)
 			s.Link = lan
 			s.Network = network(window.Net{UPnP: "unavailable", CGNAT: true, Forward: forwards})
 			s.Network.Hostname, s.Network.PublicURL = "", ""
 		}, func() (*widget, string) { return win.homeNotices, "ask your ISP for a public IP." }},
-		{"an update that installs by itself", []int{4}, func(s *window.State) {
+		{"an update that installs by itself", nil, []int{4}, func(s *window.State) {
 			s.Update = update(window.Update{Available: true, Unattended: true, Auto: true})
 		}, func() (*widget, string) { return win.updLine, "viewers reconnect by themselves." }},
-		{"an update downloading", []int{4}, func(s *window.State) {
+		{"an update downloading", nil, []int{4}, func(s *window.State) {
 			s.Update = update(window.Update{Available: true, Unattended: true, Auto: true, State: "downloading", Progress: 45})
 		}, func() (*widget, string) { return win.updLine, "Downloading Windstream 1.0.22… 45%" }},
-		{"an update installing", []int{4}, func(s *window.State) {
+		{"an update installing", nil, []int{4}, func(s *window.State) {
 			s.Update = update(window.Update{Available: true, State: "installing"})
 		}, func() (*widget, string) { return win.updLine, "this window comes back by itself." }},
 	}
@@ -206,6 +248,9 @@ func TestWindowLongestTexts(t *testing.T) {
 			})
 			if !shown {
 				t.Errorf("%s: the %s tab did not open", c.name, tabName)
+			}
+			if c.also != nil && tabName == "accounts" {
+				onApp(t, func() { bad = append(bad, c.also()...) })
 			}
 			for _, b := range bad {
 				t.Errorf("%s, %s tab: %s", c.name, tabName, b)

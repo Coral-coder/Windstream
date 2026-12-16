@@ -796,7 +796,8 @@ func (p *panelUI) buildAccounts(b *widget) {
 	p.addCodeError = u.label(a, 12, 394, 360, 54, "", fontBody, colError)
 
 	u.label(b, 408, 8, 360, 24, "Recent sign-ins", fontBig, colText)
-	p.signIns = u.list(b, 408, 38, 364, 430)
+	// Not a list: a sign-in from outside is longer than a list's row.
+	p.signIns = u.textView(b, 408, 38, 364, 430)
 	p.signInsNone = u.label(b, 408, 40, 360, 18, "Nobody has signed in yet.", fontBody, colMuted)
 }
 
@@ -821,7 +822,7 @@ func (p *panelUI) fillAccounts(s *window.State) {
 	p.accList.setLines(lines)
 	p.syncAccounts()
 	in := s.SignInLines()
-	p.signIns.setLines(in)
+	p.signIns.setEntries(in)
 	p.signIns.show(len(in) > 0)
 	p.signInsNone.show(len(in) == 0)
 }
